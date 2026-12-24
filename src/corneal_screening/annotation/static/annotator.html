@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>KERASCAN ring annotation (local)</title>
+<style>
+  :root { --bg:#15171a; --panel:#1f2226; --line:#33373d; --text:#e6e6e6; --muted:#9aa0a6; --accent:#4c8dff; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:13px/1.4 system-ui, sans-serif; background:var(--bg); color:var(--text); display:grid; grid-template-columns:220px 1fr 290px; height:100vh; }
+  aside { background:var(--panel); border-right:1px solid var(--line); overflow:auto; padding:8px; }
+  aside.right { border-right:0; border-left:1px solid var(--line); }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:12px 0 6px; }
+  .img-item { padding:4px 6px; border-radius:4px; cursor:pointer; display:flex; justify-content:space-between; gap:6px; }
+  .img-item:hover { background:#2a2e33; } .img-item.active { background:#2f3b52; }
+  .badge { font-size:11px; color:var(--muted); }
+  #stage { position:relative; overflow:hidden; background:#000; }
+  canvas { position:absolute; inset:0; }
+  button, select, input[type=text] { background:#2a2e33; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:4px 8px; font:inherit; }
+  button.on { background:var(--accent); border-color:var(--accent); }
+  .row { display:flex; gap:4px; flex-wrap:wrap; margin-bottom:6px; align-items:center; }
+  label { color:var(--muted); display:block; margin-top:4px; }
+  input[type=range] { width:100%; }
+  #objects div { padding:3px 4px; border-radius:3px; cursor:pointer; display:flex; justify-content:space-between; }
+  #objects div.sel { background:#2f3b52; }
+  .warn { color:#ffb74d; } .err { color:#ef5350; } .ok { color:#81c784; }
+  #help { color:var(--muted); font-size:12px; }
+  kbd { background:#2a2e33; border:1px solid var(--line); border-radius:3px; padding:0 4px; }
+</style>
+</head>
+<body>
+<aside>
+  <h2>Images</h2>
+  <div id="images"></div>
+</aside>
+<main id="stage"><canvas id="view"></canvas></main>
+<aside class="right">
+  <div id="title" style="font-weight:600"></div>
+  <div id="status-line" class="badge"></div>
+  <h2>Tool</h2>
+  <div class="row" id="tools">
+    <button data-tool="select">Select</button>
+    <button data-tool="centre">Centre</button>
+    <button data-tool="ring_centreline">Ring line</button>
+    <button data-tool="ring_boundary">Boundary</button>
+    <button data-tool="occluded_region">Occluded</button>
+    <button data-tool="uncertain_region">Uncertain</button>
+  </div>
+  <div class="row"><label style="margin:0">Ring label</label><input id="ring-label" type="number" min="1" max="64" value="1" style="width:60px"></div>
+  <div class="row">
+    <button id="undo">Undo</button><button id="redo">Redo</button>
+    <button id="finish">Finish line</button><button id="delete">Delete</button>
+  </div>
+  <h2>Display (review only)</h2>
+  <label>Brightness <input id="brightness" type="range" min="50" max="250" value="100"></label>
+  <label>Contrast <input id="contrast" type="range" min="50" max="400" value="100"></label>
+  <label>Annotation opacity <input id="opacity" type="range" min="0" max="100" value="90"></label>
+  <label>Suggestion opacity <input id="sugg-opacity" type="range" min="0" max="100" value="70"></label>
+  <h2>Model suggestions (unverified)</h2>
+  <div class="row"><button id="load-sugg">Load suggestions</button><button id="accept-sugg">Accept selected</button></div>
+  <h2>Objects</h2>
+  <div id="objects"></div>
+  <h2>Record</h2>
+  <div class="row"><input id="annotator" type="text" placeholder="annotator id" style="width:100%"></div>
+  <div class="row">
+    <select id="status"><option>draft</option><option>in_review</option><option>verified</option><option>rejected</option></select>
+    <button id="save">Save</button><button id="export">Export masks</button>
+  </div>
+  <textarea id="notes" rows="3" style="width:100%;background:#2a2e33;color:var(--text);border:1px solid var(--line)" placeholder="notes"></textarea>
+  <div id="message"></div>
+  <h2>Help</h2>
+  <div id="help">
+    Wheel: zoom &middot; Right/middle drag or <kbd>Space</kbd>+drag: pan<br>
+    Ring line / boundary: click to add points, <kbd>Enter</kbd> finishes, <kbd>C</kbd> finishes closed<br>
+    Select: click a line, drag a vertex; <kbd>Alt</kbd>+click inserts a vertex; <kbd>Del</kbd> deletes the vertex under the cursor or the object<br>
+    <kbd>Ctrl</kbd>+<kbd>Z</kbd>/<kbd>Y</kbd> undo/redo &middot; <kbd>Ctrl</kbd>+<kbd>S</kbd> save<br>
+    Suggestions are model predictions, drawn dashed. They count only after you accept or edit them; a record with unreviewed suggestions cannot be marked verified.
+  </div>
+</aside>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const canvas = $("view"), ctx = canvas.getContext("2d");
+let images = [], current = null, record = null, img = null, suggestions = [];
+let view = { scale: 1, x: 0, y: 0 };
+let tool = "select", drawing = null, selected = null, dragging = null, panning = null, spaceDown = false;
+let undoStack = [], redoStack = [], dirty = false;
+const palette = ["#4285f4","#34a853","#fbbc05","#ea4335","#ab47bc","#00acc1","#ff7043","#9e9d24","#5c6bc0","#f06292","#26a69a","#8d6e63"];
+
+function snapshot() { return JSON.stringify({ centre: record.centre, objects: record.objects }); }
+function pushUndo() { undoStack.push(snapshot()); if (undoStack.length > 200) undoStack.shift(); redoStack = []; dirty = true; }
+function restore(s) { const d = JSON.parse(s); record.centre = d.centre; record.objects = d.objects; selected = null; renderObjects(); draw(); }
+function undo() { if (!undoStack.length) return; redoStack.push(snapshot()); restore(undoStack.pop()); dirty = true; }
+function redo() { if (!redoStack.length) return; undoStack.push(snapshot()); restore(redoStack.pop()); dirty = true; }
+function message(text, cls) { $("message").className = cls || ""; $("message").textContent = text; }
+function newId() { return "o" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+// Coordinates: image pixel centres are at integers, so the pixel (x, y)
+// covers [x-0.5, x+0.5] and screen = (image + 0.5) * scale + offset.
+function toScreen(p) { return [(p[0] + 0.5) * view.scale + view.x, (p[1] + 0.5) * view.scale + view.y]; }
+function toImage(sx, sy) { return [(sx - view.x) / view.scale - 0.5, (sy - view.y) / view.scale - 0.5]; }
+
+function resize() { const r = $("stage").getBoundingClientRect(); canvas.width = r.width; canvas.height = r.height; draw(); }
+window.addEventListener("resize", resize);
+
+async function loadList() {
+  images = await (await fetch("/api/images")).json();
+  const box = $("images"); box.innerHTML = "";
+  for (const it of images) {
+    const d = document.createElement("div");
+    d.className = "img-item" + (current === it.image_id ? " active" : "");
+    d.innerHTML = `<span>${it.image_id}</span><span class="badge">${it.category || ""} ${it.status || ""}${it.has_suggestions ? " ◆" : ""}</span>`;
+    d.onclick = () => openImage(it.image_id);
+    box.appendChild(d);
+  }
+}
+
+async function openImage(id) {
+  if (dirty && !confirm("Discard unsaved changes?")) return;
+  current = id; dirty = false; undoStack = []; redoStack = []; suggestions = []; selected = null; drawing = null;
+  record = await (await fetch(`/api/annotations/${id}`)).json();
+  $("annotator").value = record.annotator || localStorage.getItem("annotator") || "";
+  $("status").value = record.status; $("notes").value = record.notes || "";
+  img = new Image();
+  img.onload = () => { fit(); draw(); };
+  img.src = `/api/images/${id}/file`;
+  $("title").textContent = id;
+  statusLine();
+  renderObjects(); loadList();
+}
+
+function statusLine() {
+  $("status-line").textContent = `${record.image_width}×${record.image_height} px · ${record.status} · ${record.revisions.length} revision(s)`;
+}
+
+function fit() {
+  const s = Math.min(canvas.width / img.width, canvas.height / img.height);
+  view.scale = s; view.x = (canvas.width - img.width * s) / 2; view.y = (canvas.height - img.height * s) / 2;
+}
+
+function colourFor(o) {
+  if (o.kind === "occluded_region") return "#ef5350";
+  if (o.kind === "uncertain_region") return "#ffb74d";
+  if (o.kind === "ring_boundary") return "#b0bec5";
+  return palette[((o.ring_label || 1) - 1) % palette.length];
+}
+
+function pathOf(points, closed) {
+  ctx.beginPath();
+  points.forEach((p, i) => { const s = toScreen(p); i ? ctx.lineTo(s[0], s[1]) : ctx.moveTo(s[0], s[1]); });
+  if (closed) ctx.closePath();
+}
+
+function draw() {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (!img || !img.complete) return;
+  ctx.imageSmoothingEnabled = view.scale < 2;  // show real pixels when zoomed in
+  ctx.filter = `brightness(${$("brightness").value}%) contrast(${$("contrast").value}%)`;
+  ctx.drawImage(img, view.x, view.y, img.width * view.scale, img.height * view.scale);
+  ctx.filter = "none";
+  ctx.lineWidth = 1.25;
+  ctx.globalAlpha = $("sugg-opacity").value / 100;
+  for (const o of suggestions) {
+    ctx.setLineDash([5, 4]); ctx.strokeStyle = o === selected ? "#fff" : "#00e5ff";
+    pathOf(o.points, o.closed); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+  ctx.globalAlpha = $("opacity").value / 100;
+  for (const o of record.objects) {
+    const c = colourFor(o); ctx.strokeStyle = c;
+    const region = o.kind.endsWith("region");
+    if (o.provenance === "model_suggestion") ctx.setLineDash([5, 4]);
+    pathOf(o.points, o.closed || region);
+    if (region) { ctx.fillStyle = c + "40"; ctx.fill(); }
+    ctx.lineWidth = o === selected ? 2.25 : 1.25; ctx.stroke(); ctx.setLineDash([]);
+    if (o === selected) {
+      ctx.fillStyle = "#fff";
+      for (const p of o.points) { const s = toScreen(p); ctx.fillRect(s[0] - 2.5, s[1] - 2.5, 5, 5); }
+    }
+  }
+  if (drawing) {
+    ctx.strokeStyle = "#fff"; ctx.setLineDash([3, 3]); pathOf(drawing.points, false); ctx.stroke(); ctx.setLineDash([]);
+  }
+  if (record.centre) {
+    const s = toScreen([record.centre.x, record.centre.y]);
+    ctx.strokeStyle = "#ffeb3b"; ctx.lineWidth = 1; ctx.beginPath();
+    ctx.moveTo(s[0] - 8, s[1]); ctx.lineTo(s[0] + 8, s[1]); ctx.moveTo(s[0], s[1] - 8); ctx.lineTo(s[0], s[1] + 8); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function renderObjects() {
+  const box = $("objects"); box.innerHTML = "";
+  if (!record) return;
+  const pending = record.objects.filter((o) => o.provenance === "model_suggestion").length;
+  if (pending) { const w = document.createElement("div"); w.className = "warn"; w.textContent = `${pending} unreviewed suggestion(s)`; box.appendChild(w); }
+  record.objects.forEach((o) => {
+    const d = document.createElement("div");
+    if (o === selected) d.classList.add("sel");
+    d.innerHTML = `<span style="color:${colourFor(o)}">${o.kind.replace("_", " ")}${o.ring_label ? " #" + o.ring_label : ""}</span><span class="badge">${o.points.length} pts · ${o.provenance}</span>`;
+    d.onclick = () => { selected = o; renderObjects(); draw(); };
+    box.appendChild(d);
+  });
+}
+
+function hitObject(p, list, tolerancePx = 6) {
+  const tol = tolerancePx / view.scale; let best = null, bestD = tol;
+  for (const o of list) {
+    const pts = o.points;
+    for (let i = 0; i + 1 < pts.length + (o.closed ? 1 : 0); i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L));
+      const d = Math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy);
+      if (d < bestD) { bestD = d; best = { o, segment: i }; }
+    }
+  }
+  return best;
+}
+function hitVertex(p, o) {
+  if (!o) return -1; const tol = 6 / view.scale;
+  return o.points.findIndex((q) => Math.hypot(q[0] - p[0], q[1] - p[1]) <= tol);
+}
+
+function finishDrawing(closed) {
+  if (!drawing) return;
+  const region = drawing.kind.endsWith("region");
+  if (drawing.points.length >= (region ? 3 : 2)) {
+    pushUndo();
+    record.objects.push({ id: newId(), kind: drawing.kind, ring_label: drawing.kind === "ring_centreline" ? Number($("ring-label").value) : null,
+      points: drawing.points, closed: region || closed, provenance: "human", source_model_sha256: null });
+    selected = record.objects[record.objects.length - 1];
+  }
+  drawing = null; renderObjects(); draw();
+}
+
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const f = Math.exp(-e.deltaY * 0.0015), r = canvas.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  view.x = mx - (mx - view.x) * f; view.y = my - (my - view.y) * f; view.scale *= f; draw();
+}, { passive: false });
+
+canvas.addEventListener("mousedown", (e) => {
+  if (!record) return;
+  const r = canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top, p = toImage(sx, sy);
+  if (e.button === 1 || e.button === 2 || spaceDown) { panning = { sx, sy, x: view.x, y: view.y }; return; }
+  if (tool === "centre") { pushUndo(); record.centre = { x: p[0], y: p[1] }; draw(); return; }
+  if (tool === "select") {
+    const v = hitVertex(p, selected);
+    if (v >= 0) { pushUndo(); dragging = { o: selected, index: v }; return; }
+    const hit = hitObject(p, record.objects);
+    if (hit && e.altKey && hit.o === selected) {
+      pushUndo(); selected.points.splice(hit.segment + 1, 0, p);
+      if (selected.provenance === "model_suggestion_accepted") selected.provenance = "model_suggestion_edited";
+      draw(); return;
+    }
+    const sugg = hitObject(p, suggestions);
+    selected = hit ? hit.o : (sugg ? sugg.o : null); renderObjects(); draw(); return;
+  }
+  if (!drawing) drawing = { kind: tool, points: [] };
+  drawing.points.push(p); draw();
+});
+canvas.addEventListener("mousemove", (e) => {
+  const r = canvas.getBoundingClientRect(), sx = e.clientX - r.left, sy = e.clientY - r.top;
+  if (panning) { view.x = panning.x + sx - panning.sx; view.y = panning.y + sy - panning.sy; draw(); return; }
+  if (dragging) {
+    dragging.o.points[dragging.index] = toImage(sx, sy);
+    if (dragging.o.provenance === "model_suggestion_accepted") dragging.o.provenance = "model_suggestion_edited";
+    draw();
+  }
+});
+window.addEventListener("mouseup", () => { panning = null; if (dragging) { dragging = null; renderObjects(); } });
+
+window.addEventListener("keydown", (e) => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+  if (e.key === " ") spaceDown = true;
+  if ((e.ctrlKey || e.metaKey) && e.key === "z") { e.preventDefault(); undo(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key === "y") { e.preventDefault(); redo(); }
+  else if ((e.ctrlKey || e.metaKey) && e.key === "s") { e.preventDefault(); save(); }
+  else if (e.key === "Enter") finishDrawing(false);
+  else if (e.key === "c" || e.key === "C") finishDrawing(true);
+  else if (e.key === "Escape") { drawing = null; draw(); }
+  else if (e.key === "Delete" || e.key === "Backspace") deleteSelection();
+});
+window.addEventListener("keyup", (e) => { if (e.key === " ") spaceDown = false; });
+
+let lastMouse = null;
+canvas.addEventListener("mousemove", (e) => { const r = canvas.getBoundingClientRect(); lastMouse = toImage(e.clientX - r.left, e.clientY - r.top); });
+function deleteSelection() {
+  if (!selected || !record.objects.includes(selected)) return;
+  pushUndo();
+  const v = lastMouse ? hitVertex(lastMouse, selected) : -1;
+  const minimum = selected.kind.endsWith("region") ? 3 : 2;
+  if (v >= 0 && selected.points.length > minimum) {
+    selected.points.splice(v, 1);
+    if (selected.provenance === "model_suggestion_accepted") selected.provenance = "model_suggestion_edited";
+  } else { record.objects = record.objects.filter((o) => o !== selected); selected = null; }
+  renderObjects(); draw();
+}
+
+async function loadSuggestions() {
+  const data = await (await fetch(`/api/suggestions/${current}`)).json();
+  suggestions = (data.objects || []).map((o) => ({ ...o, provenance: "model_suggestion" }));
+  message(suggestions.length ? `${suggestions.length} unverified suggestion(s) shown dashed. Select one and accept it to make it editable.` : "No suggestions for this image.", "warn");
+  draw();
+}
+function acceptSuggestion() {
+  if (!selected || !suggestions.includes(selected)) { message("Select a dashed suggestion first.", "warn"); return; }
+  pushUndo();
+  const o = JSON.parse(JSON.stringify(selected));
+  o.id = newId(); o.provenance = "model_suggestion_accepted";
+  record.objects.push(o); suggestions = suggestions.filter((s) => s !== selected); selected = o;
+  renderObjects(); draw();
+}
+
+async function save() {
+  if (!record) return;
+  record.annotator = $("annotator").value.trim(); localStorage.setItem("annotator", record.annotator);
+  record.status = $("status").value; record.notes = $("notes").value;
+  const res = await fetch(`/api/annotations/${current}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(record) });
+  if (res.ok) { record = await res.json(); dirty = false; message(`Saved revision ${record.revisions.length}.`, "ok"); statusLine(); renderObjects(); loadList(); }
+  else { const err = await res.json(); message("Not saved: " + JSON.stringify(err.detail), "err"); }
+}
+async function exportMasks() {
+  const res = await fetch(`/api/annotations/${current}/export`, { method: "POST" });
+  const data = await res.json();
+  message(res.ok ? "Exported: " + data.written.join(", ") : "Export failed: " + JSON.stringify(data.detail), res.ok ? "ok" : "err");
+}
+
+document.querySelectorAll("#tools button").forEach((b) => b.onclick = () => {
+  finishDrawing(false); tool = b.dataset.tool;
+  document.querySelectorAll("#tools button").forEach((x) => x.classList.toggle("on", x === b));
+});
+document.querySelector('#tools button[data-tool="select"]').classList.add("on");
+$("undo").onclick = undo; $("redo").onclick = redo; $("finish").onclick = () => finishDrawing(false);
+$("delete").onclick = deleteSelection; $("save").onclick = save; $("export").onclick = exportMasks;
+$("load-sugg").onclick = loadSuggestions; $("accept-sugg").onclick = acceptSuggestion;
+["brightness", "contrast", "opacity", "sugg-opacity"].forEach((id) => $(id).oninput = draw);
+window.addEventListener("beforeunload", (e) => { if (dirty) { e.preventDefault(); e.returnValue = ""; } });
+resize(); loadList();
+</script>
+</body>
+</html>

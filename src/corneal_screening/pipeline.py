@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 
 import cv2
+import numpy as np
 
 from . import SOFTWARE_VERSION
 from .audit.hashing import hash_device_configuration
@@ -24,10 +25,16 @@ from .contracts import (
     CentreStatus,
     DeviceConfiguration,
     ExperimentalConfiguration,
+    ExtractedRing,
     FeatureMeasurements,
+    ImageSpaceRingExtraction,
+    InferredRingLink,
+    MeasurementValidity,
+    Point2D,
     QualityMeasurements,
     ReasonCode,
     ResultStatus,
+    RingExtractionConfiguration,
     RingTrackingInformation,
     RingTrackingStatus,
     StageExecution,
@@ -49,6 +56,14 @@ from .image_processing import (
     track_ring_candidates,
 )
 from .referral.policy import decide_mock_outcome
+from .ring_extraction import hybrid as ring_hybrid
+from .ring_extraction.extractor import (
+    ALGORITHM_VERSION,
+    ExtractionSettings,
+    extract_rings,
+)
+from .ring_extraction.segmentation import ModelUnavailableError, load_cached_model
+from .ring_extraction.visualize import review_overlays
 
 
 def _now() -> datetime:
@@ -310,6 +325,8 @@ def analyze_capture(
     software_version: str = SOFTWARE_VERSION,
     experimental_configuration: ExperimentalConfiguration | None = None,
     include_overlays: bool = False,
+    calibration: CalibrationValidation | None = None,
+    ring_extraction_configuration: RingExtractionConfiguration | None = None,
 ) -> AnalysisResult:
     """Run MOCK or explicitly requested experimental image-space analysis."""
 
@@ -382,7 +399,8 @@ def analyze_capture(
             )
         )
 
-    calibration = validate_calibration_package(device_config)
+    if calibration is None or calibration.device_configuration_hash != device_hash:
+        calibration = validate_calibration_package(device_config)
     try:
         loaded = load_image(image_path, _image_limits(device_config))
     except ImageLoadError as exc:
@@ -403,6 +421,24 @@ def analyze_capture(
             software_version=software_version,
             configuration=experimental_configuration or ExperimentalConfiguration(),
             include_overlays=include_overlays,
+        )
+
+    if metadata.analysis_mode in (
+        AnalysisMode.EXPERIMENTAL_AI,
+        AnalysisMode.EXPERIMENTAL_HYBRID,
+    ):
+        return _analyze_ring_extraction_image(
+            loaded,
+            metadata,
+            calibration,
+            device_hash,
+            software_version=software_version,
+            configuration=experimental_configuration or ExperimentalConfiguration(),
+            ring_configuration=(
+                ring_extraction_configuration or RingExtractionConfiguration()
+            ),
+            include_overlays=include_overlays,
+            hybrid=metadata.analysis_mode is AnalysisMode.EXPERIMENTAL_HYBRID,
         )
 
     decision = decide_mock_outcome(calibration)
@@ -466,10 +502,9 @@ def _experimental_stages(
     polar_state: StageState,
     polar_message: str,
     tracking: RingTrackingInformation,
-    calibration_status: CalibrationStatus,
+    calibration: CalibrationValidation,
     feature_state: StageState,
     feature_message: str,
-    outcome_reasons: list[ReasonCode],
 ) -> list[StageExecution]:
     if centre.status is CentreStatus.DETECTED:
         centre_stage = _stage(
@@ -494,18 +529,6 @@ def _experimental_stages(
             else StageState.BLOCKED
         )
     )
-    if calibration_status is CalibrationStatus.VALIDATED:
-        calibration_state = StageState.PASSED
-        calibration_message = (
-            "Calibration status is recorded; image-space measurements "
-            "remain experimental."
-        )
-    else:
-        calibration_state = StageState.FAILED
-        calibration_message = (
-            "Physical calibration remains unvalidated; this does not calibrate "
-            "pixel-space measurements."
-        )
     if tracking_state is StageState.PASSED:
         tracking_message = (
             "Ordered radial candidates were tracked with missing angles "
@@ -532,21 +555,7 @@ def _experimental_stages(
             StageState.PASSED,
             "Original image bytes were hashed and decoded without modification.",
         ),
-        _stage(
-            StageName.CALIBRATION_VALIDATION,
-            calibration_state,
-            calibration_message,
-            [
-                reason
-                for reason in outcome_reasons
-                if reason
-                in {
-                    ReasonCode.CALIBRATION_UNVALIDATED,
-                    ReasonCode.CALIBRATION_MISSING,
-                    ReasonCode.CALIBRATION_INVALID,
-                }
-            ],
-        ),
+        _calibration_stage(calibration),
         _stage(
             StageName.QUALITY_ASSESSMENT,
             quality_state,
@@ -663,11 +672,6 @@ def _analyze_experimental_image(
                     "Experimental ring candidate processing failed. "
                     "Manual review is required."
                 )
-            if candidates is None:
-                polar_state = StageState.PASSED
-                polar_message = (
-                    "Image intensities were sampled around the estimated centre."
-                )
             else:
                 quality = quality.model_copy(
                     update={
@@ -714,10 +718,9 @@ def _analyze_experimental_image(
         polar_state=polar_state,
         polar_message=polar_message,
         tracking=tracking,
-        calibration_status=calibration.status,
+        calibration=calibration,
         feature_state=feature_state,
         feature_message=feature_message,
-        outcome_reasons=outcome_reasons,
     )
     artifact_references: list[ArtifactReference] = []
     if include_overlays and centre.status is CentreStatus.DETECTED:
@@ -756,5 +759,329 @@ def _analyze_experimental_image(
         ring_tracking=tracking,
         features=features,
         artifact_references=artifact_references,
+    )
+    return AnalysisResult(**result_kwargs)
+
+
+def _png(image) -> bytes:
+    ok, encoded = cv2.imencode(".png", image)
+    if not ok:  # pragma: no cover - encoding a valid uint8 array cannot fail
+        raise ValueError("overlay encoding failed")
+    return encoded.tobytes()
+
+
+_SOURCE_NAMES = ("network", "intensity")
+
+
+def _ring_contract(output, algorithm_version: str) -> ImageSpaceRingExtraction:
+    """Contract view of a v2.0 ``ExtractionOutput`` or a v2.1 ``HybridOutput``."""
+
+    extraction = output.extraction
+    rings = []
+    for ring in extraction.rings:
+        spacing = [v for v in ring.local_spacing_px if v == v]  # drop NaN
+        sources = None
+        if any(np.any(s != 0) for s in ring.segment_sources):
+            sources = [[_SOURCE_NAMES[int(v)] for v in s] for s in ring.segment_sources]
+        rings.append(
+            ExtractedRing(
+                ordered_index=ring.ordered_index,
+                observed_segments=[
+                    [(round(float(x), 3), round(float(y), 3)) for x, y in segment]
+                    for segment in ring.segments
+                ],
+                inferred_links=[
+                    InferredRingLink(
+                        start=Point2D(x_px=link.start_xy[0], y_px=link.start_xy[1]),
+                        end=Point2D(x_px=link.end_xy[0], y_px=link.end_xy[1]),
+                        gap_px=link.gap_px,
+                        display_path=None
+                        if link.path_xy is None
+                        else [
+                            (round(float(x), 2), round(float(y), 2))
+                            for x, y in link.path_xy
+                        ],
+                    )
+                    for link in ring.links
+                ],
+                closed=ring.closed,
+                visible_length_px=ring.visible_length_px,
+                inferred_length_px=ring.inferred_length_px,
+                angular_coverage_fraction=min(
+                    1.0, max(0.0, ring.angular_coverage_fraction)
+                ),
+                mean_distance_from_core_px=ring.mean_distance_from_core_px,
+                median_local_spacing_px=(
+                    float(sorted(spacing)[len(spacing) // 2]) if spacing else None
+                ),
+                mean_ridge_probability=min(1.0, max(0.0, ring.mean_probability)),
+                mean_uncertainty=min(1.0, max(0.0, ring.mean_uncertainty)),
+                association=ring.association,
+                observed_segment_sources=sources,
+            )
+        )
+    # Arcs without enough rings among them (v2.1) are returned for review but
+    # are not a tracked ring pattern.
+    tracked = bool(rings) and extraction.pattern_found
+    if tracked:
+        failure_reasons = []
+    elif rings:
+        failure_reasons = [ReasonCode.RING_TRACKING_INSUFFICIENT]
+    else:
+        failure_reasons = [ReasonCode.RING_PATTERN_NOT_FOUND]
+    core = extraction.core_xy
+    region = getattr(output, "roi_xyxy", None)
+    return ImageSpaceRingExtraction(
+        status=RingTrackingStatus.TRACKED if tracked else RingTrackingStatus.FAILED,
+        algorithm_version=algorithm_version,
+        detector=output.detector,
+        model_sha256=output.model_sha256,
+        pattern_core=Point2D(x_px=core[0], y_px=core[1]) if core else None,
+        ring_period_px=extraction.period_px,
+        rings=rings,
+        ambiguous_end_count=len(extraction.ambiguous_ends_xy),
+        rejected_link_count=len(extraction.rejected_links),
+        rejected_fragment_count=len(extraction.rejected_chains),
+        association_strategy=getattr(output, "strategy", None),
+        analysed_region_xyxy=tuple(int(v) for v in region) if region else None,
+        failure_reasons=failure_reasons,
+        validity=(
+            MeasurementValidity.MEASURED if tracked else MeasurementValidity.UNAVAILABLE
+        ),
+    )
+
+
+def _analyze_ring_extraction_image(
+    loaded: LoadedImage,
+    metadata: AnalysisRequest,
+    calibration: CalibrationValidation,
+    device_hash: str,
+    *,
+    software_version: str,
+    configuration: ExperimentalConfiguration,
+    ring_configuration: RingExtractionConfiguration,
+    include_overlays: bool,
+    hybrid: bool = False,
+) -> AnalysisResult:
+    """Ring extraction in image pixels (explicit EXPERIMENTAL_AI or _HYBRID).
+
+    EXPERIMENTAL_AI (v2.0) links ridge segments without a centre. The v2.1
+    hybrid (EXPERIMENTAL_HYBRID) orders the same network evidence, plus
+    intensity ridges the network confirms, along rays about the detected
+    pattern core. Neither imposes a circle, ellipse or ring count. Output is
+    uncalibrated image geometry for manual review only.
+    """
+
+    image = loaded.working_array
+    quality = assess_quality(image, configuration).model_copy(
+        update={
+            "source_format": loaded.image_format,
+            "orientation_transformation": loaded.orientation_transformation,
+        }
+    )
+    outcome_reasons = list(calibration.reason_codes)
+    hybrid_configuration = ring_configuration.hybrid
+    detector = "ai" if hybrid else ring_configuration.detector
+    model_path, model_sha256 = (
+        ring_configuration.model_path,
+        (ring_configuration.model_sha256),
+    )
+    if hybrid and hybrid_configuration.model_path is not None:
+        model_path = hybrid_configuration.model_path
+        model_sha256 = hybrid_configuration.model_sha256
+    model = None
+    rings: ImageSpaceRingExtraction | None = None
+    artifact_references: list[ArtifactReference] = []
+    segmentation_error: str | None = None
+    if detector == "ai":
+        try:
+            if model_path is None:
+                message = (
+                    "No ring segmentation model is configured "
+                    "(ring_extraction.model_path). Train and export one with "
+                    "scripts/train_ring_segmentation.py, or set "
+                    "ring_extraction.detector to 'classical'."
+                )
+                raise ModelUnavailableError(message, message)
+            model = load_cached_model(model_path, model_sha256)
+        except ModelUnavailableError as exc:
+            # The public message names the cause but not server paths.
+            segmentation_error = exc.public_message
+
+    if segmentation_error is not None:
+        segmentation_stage = _stage(
+            StageName.SEGMENTATION,
+            StageState.FAILED,
+            segmentation_error,
+            [ReasonCode.SEGMENTATION_MODEL_UNAVAILABLE],
+        )
+        tracking_stage = _stage(
+            StageName.RING_TRACKING,
+            StageState.BLOCKED,
+            "Blocked because ring segmentation could not run.",
+        )
+        outcome_reasons.append(ReasonCode.SEGMENTATION_MODEL_UNAVAILABLE)
+        message = (
+            "AI-assisted ring extraction could not run because the segmentation "
+            "model is unavailable. Manual review is required."
+        )
+    else:
+        settings = ExtractionSettings(
+            low_threshold=ring_configuration.ridge_low_threshold,
+            high_threshold=ring_configuration.ridge_high_threshold,
+            min_chain_pattern_probability=(
+                ring_configuration.min_chain_pattern_probability
+            ),
+            flip_tta=ring_configuration.flip_test_time_augmentation,
+        )
+        if hybrid:
+            output = ring_hybrid.extract_rings_hybrid(
+                image,
+                model,
+                ring_hybrid.HybridSettings(
+                    extraction=settings,
+                    classical_evidence=hybrid_configuration.classical_evidence,
+                    roi_search_side_px=hybrid_configuration.roi_search_side_px,
+                ),
+            )
+            rings = _ring_contract(output, ring_hybrid.ALGORITHM_VERSION)
+        else:
+            output = extract_rings(image, detector, model, settings)
+            rings = _ring_contract(output, ALGORITHM_VERSION)
+        described = (
+            f"the neural ring segmenter (model sha256 {output.model_sha256})"
+            if detector == "ai"
+            else "the classical multiscale ridge detector"
+        )
+        segmentation_stage = _stage(
+            StageName.SEGMENTATION,
+            StageState.PASSED,
+            f"Ridge probability was computed at native resolution by {described}.",
+        )
+        if rings.status is RingTrackingStatus.TRACKED:
+            tracking_stage = _stage(
+                StageName.RING_TRACKING,
+                StageState.PASSED,
+                (
+                    "Ridge observations were associated ray by ray in radial "
+                    "order about the pattern core, with neighbouring-ring "
+                    "consistency checks; intensity-only observations are "
+                    "labelled, and gaps stay open or are listed as inferred."
+                )
+                if hybrid and rings.association_strategy == "polar_association"
+                else "Subpixel ridge segments were linked into ring tracks without "
+                "a centre or shape model; gaps stay open or are listed as inferred.",
+            )
+            message = (
+                "Experimental "
+                + ("hybrid" if hybrid else "centre-independent")
+                + " ring extraction completed. Ring identity is not established; "
+                "results are uncalibrated, not diagnostic, and require manual "
+                "review."
+            )
+        elif rings.rings:
+            tracking_stage = _stage(
+                StageName.RING_TRACKING,
+                StageState.FAILED,
+                "Arcs were traced, but too few of them run far enough round "
+                "to confirm a ring pattern; they are returned for review only.",
+                [ReasonCode.RING_TRACKING_INSUFFICIENT],
+            )
+            outcome_reasons.append(ReasonCode.RING_TRACKING_INSUFFICIENT)
+            message = (
+                "A Placido ring pattern could not be confirmed: only short arcs "
+                "were traced. Manual review is required."
+            )
+        else:
+            tracking_stage = _stage(
+                StageName.RING_TRACKING,
+                StageState.FAILED,
+                "No set of parallel ring-like ridges was found.",
+                [ReasonCode.RING_PATTERN_NOT_FOUND],
+            )
+            outcome_reasons.append(ReasonCode.RING_PATTERN_NOT_FOUND)
+            message = (
+                "No Placido ring pattern was extracted. Manual review is required."
+            )
+        if include_overlays and rings.rings:
+            views = review_overlays(image, output)
+            for name in ("ring_tracks_overlay", "ring_probability_map"):
+                artifact_references.append(_artifact_reference(name, _png(views[name])))
+
+    polar_used = rings is not None and rings.association_strategy == "polar_association"
+    stages = [
+        _stage(StageName.INPUT_VALIDATION, StageState.PASSED, "Metadata validated."),
+        _stage(
+            StageName.DEVICE_CONFIGURATION_VALIDATION,
+            StageState.PASSED,
+            "Device configuration matches the request.",
+        ),
+        _stage(
+            StageName.IMAGE_LOADING,
+            StageState.PASSED,
+            "Original image bytes were hashed and decoded without modification.",
+        ),
+        _calibration_stage(calibration),
+        _stage(
+            StageName.QUALITY_ASSESSMENT,
+            StageState.PASSED,
+            "Experimental blur, exposure and saturation statistics were "
+            "calculated; they have no validated pass/fail thresholds.",
+        ),
+        _stage(
+            StageName.CENTRE_DETECTION,
+            StageState.NOT_RUN,
+            "No corneal or Placido centre is estimated; the hybrid orders "
+            "observations about the detected pattern core, which is not a "
+            "validated centre."
+            if hybrid
+            else "Not required: rings are extracted without a single centre estimate.",
+        ),
+        segmentation_stage,
+        _stage(
+            StageName.POLAR_SAMPLING,
+            StageState.PASSED if polar_used else StageState.NOT_RUN,
+            "Ridge evidence was sampled on rays about the pattern core; reported "
+            "points are image coordinates."
+            if polar_used
+            else "Not used: rings are traced in image coordinates.",
+        ),
+        tracking_stage,
+        _stage(
+            StageName.FEATURE_EXTRACTION,
+            StageState.NOT_RUN,
+            "No keratometric or calibrated features are computed in this mode; "
+            "per-ring image-space spacing is reported for review only.",
+        ),
+        _stage(
+            StageName.OUTCOME_POLICY,
+            StageState.PASSED,
+            "Automatic screening and referral recommendations are disabled; "
+            "manual review is required.",
+            [ReasonCode.CLINICAL_OUTPUT_BLOCKED],
+        ),
+    ]
+    result_kwargs = _base_result_kwargs(
+        metadata,
+        software_version=software_version,
+        device_configuration_hash=device_hash,
+        calibration_status=calibration.status,
+        calibration_identifier=calibration.calibration_identifier,
+        original_image_sha256=loaded.original_sha256,
+        quality_measurements=quality,
+        status=ResultStatus.MANUAL_REVIEW,
+        reason_codes=list(
+            dict.fromkeys([*outcome_reasons, ReasonCode.CLINICAL_OUTPUT_BLOCKED])
+        ),
+        message=message,
+        stages=stages,
+        processing_configuration_version=(
+            hybrid_configuration.configuration_version
+            if hybrid
+            else ring_configuration.configuration_version
+        ),
+    )
+    result_kwargs.update(
+        image_space_rings=rings, artifact_references=artifact_references
     )
     return AnalysisResult(**result_kwargs)

@@ -7,6 +7,17 @@ keratoconus, provide a normal screening result, estimate corneal power or issue
 referral recommendations. A completed or failed experimental run has status
 `MANUAL_REVIEW`.
 
+## Reproduce the fixture review
+
+Run `python scripts/review_synthetic_fixtures.py` from the configured Python
+environment to print a CSV covering the nine shared synthetic inputs. The
+centred example produces six tracks around (80, 60) with mean spacing of 8 px.
+The blurred and non-eye examples have unavailable centres. The corrupted
+example requests recapture. The software can still return measurements for a
+rotated or obstructed target, so operators must check the capture protocol
+independently. The [application guide](../src/corneal_screening/application/README.md)
+walks through the same inputs and optional review overlays.
+
 ## Shared request and result
 
 `AnalysisRequest` and `AnalysisResult` remain the authoritative models. Their
@@ -37,6 +48,14 @@ All modes return the same `AnalysisResult` shape. Stage records use `PASSED`,
 stages. Missing numeric observations serialize as JSON `null` with a matching
 false entry in `validity_mask`. Candidate detections are retained per angle as
 arrays, including empty arrays where no candidate was found.
+
+`tracking_max_gap_samples` counts missing angle samples between observations;
+zero still permits consecutive observations. Tracks join across the 0°/360°
+boundary when the same gap and radius limits permit it, preserving missing
+observations and radial order. Ring asymmetry requires at least
+one observed opposite-angle pair. Without one, `radius_asymmetry_px` is `null`
+and the ring is excluded from `mean_radial_asymmetry_px`; if no ring has a pair,
+the aggregate is also `null`.
 
 For review overlays, P2 can call `POST /analyze?include_overlays=true`. The
 usual request returns `artifact_references: []`. The opt-in call places PNG
@@ -147,10 +166,19 @@ records the failure and blocks polar sampling, ring tracking and features:
 }
 ```
 
-Invalid metadata returns HTTP 422 with `code: INVALID_METADATA`. Uploads above
-the request limit return HTTP 413 with `code: IMAGE_TOO_LARGE`. Corrupt or
-unsupported image bytes return the shared `AnalysisResult` with
+Invalid metadata returns HTTP 422 with `code: INVALID_METADATA`. Request bodies
+above `max_request_bytes` return HTTP 413 with `code: REQUEST_TOO_LARGE` before
+multipart parsing. Corrupt or unsupported image bytes return the shared
+`AnalysisResult` with
 `RECAPTURE_REQUIRED`, the typed image reason code and dependent stages blocked.
+Image loading reads at most one byte beyond the device image limit and checks
+declared JPEG/PNG dimensions before decoding. Oversized images have no
+original-image hash because their complete contents were not read.
+
+Analysis runs in a worker while the API remains responsive, with one image
+processed at a time per application instance. If a request is cancelled during
+analysis, its temporary image remains available until the worker finishes and
+then is deleted.
 
 ### MOCK response
 
@@ -178,7 +206,8 @@ response includes every input, processing and outcome stage record.
 ## Measurements and configuration
 
 The versioned defaults are in `configs/application.yaml` under
-`experimental`, with `configuration_version: experimental-v1.1.0`. They are
+`experimental`, with `configuration_version: experimental-v1.5.0`. The result
+examples above use v1.1.0. These are
 algorithm settings for this prototype, not validated thresholds:
 
 | Output or parameter | Meaning |
@@ -198,6 +227,10 @@ tracking radius step, allowed gap and progression coverage are configurable
 engineering choices. They have not been tuned or validated on approved device
 captures. A failed progression gate reports a tracking failure; it does not
 classify capture quality.
+
+Candidate smoothing and prominence windows are measured in image pixels and
+adjusted for the configured radial sampling step. Unsupported radial sample
+counts are rejected before allocating angle-by-radius maps.
 
 The software image convention is origin at top-left, x increasing right, y
 increasing down; polar angle starts to the right and increases with the image’s
@@ -291,18 +324,37 @@ morphological white top-hat suppresses broad skin/sclera brightness; it does
 not classify skin colour. `ring_background_window_px` (default 15, rounded up
 to odd) controls the background-removal diameter. Rings wider than this window
 can be suppressed, so this remains a configurable engineering assumption.
-`candidate_min_intensity` now refers to local bright-ridge contrast (0–255),
-not raw image brightness. Quality statistics still describe the original image.
-The polar view displays this local-contrast analytical view.
+The polar view displays local bright-ridge contrast (0–255). Quality statistics
+describe the original image. The coarse centre vote measures the pattern scale with a contrast floor of 70
+(`centre_min_bright_ring_intensity`); acceptance is decided after refinement
+(see "Real-capture evaluation" below). After a centre is accepted, polar
+candidates use a floor of 35 (`candidate_min_intensity`) to recover fainter
+rings. Each candidate still needs the configured local prominence and spacing,
+and its radius is interpolated between samples with a parabola through the
+peak and its two neighbours. The maximum change in radius between matched
+observations is the smaller of `tracking_max_radius_step_px` (5 px) and
+`tracking_max_step_spacing_fraction` (0.4) times the median spacing between
+adjacent candidates, to stop jumps between nearby rings.
+
+When two adjacent coherent ring ridges are closer than twice the configured
+candidate spacing, `polar_enhance_close_rings` applies local
+grayscale contrast equalization and samples at intervals of 0.5 px or finer.
+This helps distinguish faint, closely spaced ridges. The ring overlay draws
+adjacent measured radii at subpixel positions. Angles without a matched
+observation remain gaps. The grayscale review uses the same coordinates on a
+grayscale copy of the source.
 
 Centre votes start at 1.5% of the smaller frame dimension with 0.2% radial
 steps (minimum 1.5 px). Squared angular support ranks candidates, favouring
-consistent circles over numerous weak edge fragments. At least the configured
-number of bright circular bands must also support the centre; pupil/iris
-boundaries alone do not suffice. `supporting_bright_ring_radii_px` records
-these bands. Polar sampling ends just beyond the outermost supported bright
-band, limiting unrelated surrounding structures. This may exclude extremely
-obstructed outer rings and does not establish the physical ring count.
+consistent circles over numerous weak edge fragments. The coarse candidate is
+then refined to the centre of the inner rings, and at least the configured
+number of coherent ring ridges must support it; pupil/iris boundaries alone do
+not suffice. `supporting_bright_ring_radii_px` records these ridges and
+`ring_pattern_radius_px` the pattern extent. Polar sampling ends just beyond
+that extent (or, for older diagnostics without it, the outermost supported
+bright band), limiting unrelated surrounding structures. This may exclude
+extremely obstructed outer rings and does not establish the physical ring
+count.
 
 `tracking_min_coverage_fraction` now applies to each retained track as well
 as overall candidate coverage. Short fragments remain in the raw candidates,
@@ -315,3 +367,74 @@ distractor. They require centre error ≤2 px, five recovered synthetic rings,
 radius error ≤1.5 px and per-ring coverage ≥60%. Three no-ring counterparts
 must fail centre detection. These are implementation checks, not validation
 of real skin tones, real captures, or capture-quality thresholds.
+
+## Real-capture evaluation (experimental-v1.4.0)
+
+v1.3.0 was run unchanged on 169 real 1920×1080 webcam photographs of the
+Placido target (one dataset, one device, no annotations), and the failures
+were inspected visually before any change. The dominant failures and the
+changes they motivated:
+
+| Observed failure (v1.3.0) | Change in v1.4.0 |
+|---|---|
+| Off-axis captures produce eccentric reflections; the vote centred on the outer ring family, so polar rays crossed rings out of order and tracks spiralled or the centre was rejected. | The coarse centre is refined to the point about which the inner rings are most rotationally coherent (energy of the angle-averaged, radially high-passed ridge profile divided by the mean per-ray energy), searched over one pattern radius (`centre_refine_search_fraction`) using radii from 10% to 50% of the pattern radius (`centre_refine_inner_fraction`). |
+| Defocused eyelashes and skin passed the absolute bright-band check (a centre was accepted on lashes), while clear low-contrast rings failed it. | Acceptance requires coherence ≥ `centre_min_ring_coherence` (0.18) and at least `centre_min_supporting_rings` ridges whose angle-averaged strength reaches half the per-ray RMS at that radius. Both tests are relative to the image's own contrast. |
+| A fixed 5 px step is about half the ~9 px ring period, so tracks switched rings at compression artefacts and occlusions. | Spacing-relative step limit (`tracking_max_step_spacing_fraction`). |
+| After an occlusion on an eccentric pattern, tracks resumed on a neighbouring ring. | A track resuming after a gap is compared with its last radius shifted by the motion of the two nearest rings that stayed visible. Nothing is filled in. |
+| Tracks that changed ring could still be reported as one closed ring. | The 0/360 seam must obey the same step limit, allowing for the motion of neighbours observed continuously across the seam. A non-closing track is split at a single dominant step, or discarded if it drifted gradually. |
+| Integer-pixel candidate radii. | Parabolic subpixel peak position. |
+
+Not changed, for lack of supporting evidence: always-on local contrast
+equalization (on development images it added rings but also suspected
+switches and crossings), reflection masking (saturated pixels are ≤1.9% of any
+frame) and any forced circular or elliptical fit, which could hide genuine
+irregularity.
+
+`scripts/evaluate_real_images.py` reproduces the evaluation locally:
+`run IMAGES OUT [--algorithm FILE] [--config YAML] [--manifest CSV]` writes
+per-image proxy metrics, six-tile review panels and track JSON, and
+`compare BEFORE AFTER OUT` writes a before/after table and side-by-side
+images. Write outputs only under the Git-ignored `artifacts/` directory, and
+use pseudonymous image identifiers in the manifest: the outputs contain the
+photographs. Nothing is uploaded.
+
+Results (proxy metrics, not accuracy): on 51 held-out images grouped by
+capture date (selected before tuning), accepted centres went from 29 to 41,
+rings tracked over at least 80% of angles from 111 to 164, suspected ring
+switches per retained ring from 1.04 to 0.61, rings that do not close across
+the seam from 31 to 0 (enforced by the seam check), and mean track roughness
+from 0.45 to 0.27 px. On three distorted held-out patterns, adjacent tracks
+now touch or cross at 43 samples (none before). Visual
+review found the new centres on the inner rings; one centre that v1.3.0
+accepted in the wrong place is now rejected. Across all 169 images, v1.4.0
+rejects 14 centres that v1.3.0 accepted: 6 were misplaced (on lashes, skin or
+beside the rings), but 2 had visible rings and 6 were strongly distorted
+patterns, where v1.3.0 gave only fragmented tracks and v1.4.0 gives none. Median processing time is about
+1.6× that of v1.3.0. There is no ground truth, the images come from one
+device, and all images were viewed during the audit, so these figures do not
+establish accuracy; see `docs/limitations.md`.
+
+## Angular denoising and track order (experimental-v1.5.0)
+
+A three-ray weighted average (1, 2, 1) wraps across zero degrees where
+both neighbours are valid and their arc distance is at most half the minimum
+candidate spacing. Each peak must also meet intensity and prominence limits
+on its own ray. After closure checks, longer tracks take priority if two
+tracks reverse their radial order at shared angles. This can discard genuine
+segments. It does not resolve physical ring identity.
+
+On the same 169 previously reviewed photographs, tracks with at least 80%
+coverage increased from 564 to 592, suspected switches fell from 565 to 450,
+and order violations fell from 43 to zero. The order check explicitly filters
+conflicts. High-coverage counts improved on 27 images and declined on nine.
+The same 104 images reached TRACKED. This is a retrospective comparison
+without annotated ground truth or independent patient-level validation.
+
+## Centre-independent ring extraction (experimental-v2.0.0)
+
+`analysis_mode: EXPERIMENTAL_AI` runs an optional, separate extractor that
+does not depend on a single ring centre. It returns uncalibrated image-space
+ring arcs in `image_space_rings`, always with `MANUAL_REVIEW` and
+`CLINICAL_OUTPUT_BLOCKED`. The `EXPERIMENTAL` mode described above is
+unchanged. Method, configuration, measured results and reproduction
+commands: [ring_extraction_v2.md](ring_extraction_v2.md).

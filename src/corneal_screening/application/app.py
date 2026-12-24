@@ -4,14 +4,14 @@ from datetime import datetime
 
 import httpx
 import streamlit as st
+from PIL import Image
 
 from corneal_screening.application.form_validation import validate_form
 
 API_BASE_URL = "http://127.0.0.1:8000"
 DISCLAIMER = (
-    "Engineering prototype only; not a diagnosis or a normal screening result. "
-    "Experimental results require manual review; clinical confirmation requires "
-    "Pentacam and clinician review."
+    "Screening/referral support only; not a diagnosis. "
+    "Pentacam and clinician review are required for confirmation."
 )
 
 
@@ -37,11 +37,11 @@ def submit_analysis(
         timeout=30.0,
     )
 
-    if response.status_code == 422:
+    if response.status_code in {413, 422, 503}:
         detail = response.json()
-        message = detail.get("message", "The submitted metadata is invalid.")
+        message = detail.get("message", "The API rejected the analysis request.")
         errors = detail.get("errors", [])
-        raise ValueError(f"{message}: {errors}")
+        raise ValueError(f"{message}: {errors}" if errors else message)
 
     response.raise_for_status()
     return response.json()
@@ -106,6 +106,27 @@ def display_result(result: dict) -> None:
         "**Feature extraction:**",
         features.get("status") or "Unavailable",
     )
+    if result.get("analysis_mode") == "EXPERIMENTAL":
+        st.subheader("Pixel measurements")
+        x, y = centre.get("x_px"), centre.get("y_px")
+        columns = st.columns(3)
+        columns[0].metric(
+            "Centre (x, y) in px",
+            f"({x:.1f}, {y:.1f})" if x is not None and y is not None else "Unavailable",
+        )
+        tracked = ring_tracking.get("tracked_ring_count")
+        columns[1].metric(
+            "Tracked rings", tracked if tracked is not None else "Unavailable"
+        )
+        spacing = features.get("mean_ring_spacing_px")
+        columns[2].metric(
+            "Mean spacing",
+            f"{spacing:.2f} px" if spacing is not None else "Unavailable",
+        )
+        for stage in result["stage_execution"]:
+            if stage["state"] == "FAILED":
+                st.write(f"**{stage['stage_name']}**", stage["message"])
+
     if quality.get("experimental"):
         st.caption(
             "Quality values are experimental image statistics. They have no "
@@ -130,8 +151,66 @@ def display_result(result: dict) -> None:
         st.write("**Centre diagnostics:**")
         st.json(centre["diagnostics"])
     if ring_tracking.get("rings"):
-        st.write("**Ordered ring tracks:**")
-        st.json(ring_tracking["rings"])
+        st.table(
+            [
+                {
+                    "Ring": ring["ordered_index"],
+                    "Mean radius (px)": ring["mean_radius_px"],
+                    "Observed angles (%)": round(100 * ring["coverage_fraction"], 1),
+                }
+                for ring in ring_tracking["rings"]
+            ]
+        )
+        with st.expander("Per-angle observations"):
+            st.json(ring_tracking["rings"])
+    rings_v2 = result.get("image_space_rings") or {}
+    if rings_v2:
+        hybrid = rings_v2.get("detector") == "hybrid"
+        st.subheader(
+            "Hybrid ring extraction (experimental v2.1)"
+            if hybrid
+            else "Centre-independent ring extraction (experimental v2)"
+        )
+        st.caption(
+            "Image-pixel ridge tracks only. Ring identity is not established, "
+            "dashed links in the overlay are inferred bridges, not observations, "
+            "and nothing here is calibrated or diagnostic."
+            + (
+                " Points marked 'intensity' were located on the photograph's "
+                "intensity ridge and confirmed by the network."
+                if hybrid
+                else ""
+            )
+        )
+        columns = st.columns(3)
+        columns[0].metric("Status", rings_v2.get("status") or "Unavailable")
+        columns[1].metric("Ring tracks", len(rings_v2.get("rings") or []))
+        period = rings_v2.get("ring_period_px")
+        columns[2].metric(
+            "Typical period", f"{period:.1f} px" if period else "Unavailable"
+        )
+        if rings_v2.get("rings"):
+            st.table(
+                [
+                    {
+                        "Track": ring["ordered_index"],
+                        "Visible length (px)": round(ring["visible_length_px"], 1),
+                        "Inferred length (px)": round(ring["inferred_length_px"], 1),
+                        "Angular coverage (%)": round(
+                            100 * ring["angular_coverage_fraction"], 1
+                        ),
+                        "Median spacing (px)": ring["median_local_spacing_px"],
+                        "Mean uncertainty": round(ring["mean_uncertainty"], 3),
+                    }
+                    for ring in rings_v2["rings"]
+                ]
+            )
+        st.caption(
+            f"Detector: {rings_v2.get('detector')}; model sha256: "
+            f"{rings_v2.get('model_sha256') or 'none'}; ambiguous ends: "
+            f"{rings_v2.get('ambiguous_end_count')}; rejected links: "
+            f"{rings_v2.get('rejected_link_count')}."
+        )
     if features.get("experimental"):
         st.caption("Geometric features are experimental and measured in image pixels.")
         st.json(features)
@@ -142,7 +221,7 @@ def display_result(result: dict) -> None:
         st.image(
             base64.b64decode(encoded),
             caption=artifact.get("artifact_type", "Review overlay"),
-            use_container_width=True,
+            width="stretch",
         )
 
 
@@ -153,6 +232,7 @@ st.set_page_config(
 )
 
 st.title("KERASCAN Placido Image Review")
+st.caption(DISCLAIMER)
 st.info(
     "Prototype only. Every result requires manual review. Experimental outputs "
     "are uncalibrated image-space measurements and are not diagnostic."
@@ -177,11 +257,14 @@ device_names = {
 with st.form("screening_form"):
     analysis_mode = st.radio(
         "Processing mode",
-        options=["MOCK", "EXPERIMENTAL"],
+        options=["MOCK", "EXPERIMENTAL", "EXPERIMENTAL_AI", "EXPERIMENTAL_HYBRID"],
         horizontal=True,
         help=(
             "MOCK preserves the Week 1 behavior. EXPERIMENTAL computes uncalibrated "
-            "image-space measurements and still requires manual review."
+            "image-space measurements. EXPERIMENTAL_AI traces rings without a "
+            "single centre using the optional v2 extractor. EXPERIMENTAL_HYBRID "
+            "adds network-confirmed intensity ridges and ordered association "
+            "(v2.1). All require manual review."
         ),
     )
     include_overlays = st.checkbox(
@@ -243,11 +326,17 @@ with st.form("screening_form"):
     )
 
     if uploaded_image is not None:
-        st.image(
-            uploaded_image,
-            caption="Preview only — original upload is not modified",
-            use_container_width=True,
-        )
+        try:
+            st.image(
+                uploaded_image,
+                caption="Preview only — original upload is not modified",
+                width="stretch",
+            )
+        except (OSError, Image.DecompressionBombError):
+            st.warning(
+                "The image preview could not be displayed. Choose another JPG or "
+                "PNG, or run the pipeline to check this upload."
+            )
 
     analyze_clicked = st.form_submit_button(
         "Run pipeline",
@@ -257,12 +346,9 @@ with st.form("screening_form"):
 if analyze_clicked:
     image_bytes = uploaded_image.getvalue() if uploaded_image is not None else None
 
-    local_timezone = datetime.now().astimezone().tzinfo
-    capture_timestamp = datetime.combine(
-        capture_date,
-        capture_time,
-        tzinfo=local_timezone,
-    ).isoformat()
+    capture_timestamp = (
+        datetime.combine(capture_date, capture_time).astimezone().isoformat()
+    )
 
     metadata = {
         "schema_version": "1.1.0",
@@ -301,6 +387,3 @@ if analyze_clicked:
                 "The local analysis request failed. Confirm that the API "
                 "is running and try again."
             )
-
-st.divider()
-st.caption(DISCLAIMER)

@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{TITLE}}</title>
+<style>
+  :root { --bg:#111316; --panel:#1b1e22; --line:#2e3238; --text:#e8e8e8; --muted:#9aa1a9; --good:#7cc48a; --bad:#ef6f6c; --warn:#f2b45a; --info:#6aa7ff; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:13px/1.45 system-ui, sans-serif; }
+  header { padding:14px 18px; border-bottom:1px solid var(--line); }
+  h1 { font-size:17px; margin:0 0 4px; font-weight:600; }
+  .note { color:var(--muted); max-width:1100px; }
+  .filters { display:flex; flex-wrap:wrap; gap:10px; padding:10px 18px; border-bottom:1px solid var(--line); position:sticky; top:0; background:var(--bg); z-index:5; align-items:center; }
+  select, input[type=text] { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:4px 6px; font:inherit; }
+  label { color:var(--muted); }
+  #summary { color:var(--muted); padding:8px 18px; }
+  #grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:10px; padding:0 18px 24px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:6px; overflow:hidden; cursor:pointer; }
+  .card:hover { border-color:var(--info); }
+  .card .thumbs { display:grid; grid-template-columns:1fr 1fr; background:#000; }
+  .card img { width:100%; aspect-ratio:1; object-fit:contain; display:block; image-rendering:auto; }
+  .card .meta { padding:6px 8px; }
+  .id { font-weight:600; }
+  .badge { display:inline-block; border-radius:3px; padding:0 5px; margin:2px 2px 0 0; font-size:11px; border:1px solid var(--line); color:var(--muted); }
+  .b-more_trace, .b-v2_only { color:var(--good); border-color:var(--good); }
+  .b-less_or_worse_trace, .b-v15_only { color:var(--bad); border-color:var(--bad); }
+  .b-uncertain { color:var(--warn); border-color:var(--warn); }
+  #detail { position:fixed; inset:0; background:rgba(8,9,11,.97); display:none; z-index:20; grid-template-columns:minmax(0,1fr) 420px; }
+  #detail.open { display:grid; }
+  #stage { position:relative; overflow:hidden; background:#000; cursor:grab; }
+  #stack { position:absolute; left:0; top:0; transform-origin:0 0; }
+  #stack img { position:absolute; left:0; top:0; image-rendering:pixelated; pointer-events:none; }
+  #side { overflow:auto; padding:12px; border-left:1px solid var(--line); background:var(--panel); }
+  #side h2 { font-size:15px; margin:0 0 6px; }
+  #side h3 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:14px 0 6px; }
+  .ctl { display:grid; grid-template-columns:110px 1fr; gap:4px 8px; align-items:center; }
+  table { border-collapse:collapse; width:100%; }
+  td, th { border-bottom:1px solid var(--line); padding:3px 4px; text-align:right; }
+  td:first-child, th:first-child { text-align:left; color:var(--muted); }
+  #side img { width:100%; border:1px solid var(--line); cursor:zoom-in; background:#000; }
+  button { background:#2a2f36; color:var(--text); border:1px solid var(--line); border-radius:4px; padding:4px 10px; font:inherit; cursor:pointer; }
+  .legend span { display:inline-block; margin-right:10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>{{TITLE}}</h1>
+  <div class="note">
+    Local engineering review only: not diagnostic, not calibrated, no clinical classification. No verified ground truth exists for these photographs,
+    so "more/less trace" are image-space proxies (traced ridge length and agreement with the photograph's ridges), not accuracy; a longer trace can
+    also contain false positives such as eyelashes. Review images are nearest-neighbour enlargements of the original pixels; contrast enhancement is
+    for viewing only. The 51 held-out photographs were inspected in earlier versions and are a historical benchmark, not an unseen test set.
+  </div>
+</header>
+<div class="filters">
+  <label>Change <select id="f-change"><option value="">all</option></select></label>
+  <label>Split <select id="f-split"><option value="">all</option><option>development</option><option>heldout</option></select></label>
+  <label>v2 result <select id="f-v2"><option value="">all</option><option value="found">pattern found</option><option value="none">no pattern</option></select></label>
+  <label>Visual category <select id="f-visual"><option value="">all</option></select></label>
+  <label>Quality <select id="f-quality"><option value="">all</option><option value="blur">lowest-quartile sharpness</option><option value="lowcontrast">lowest-quartile contrast</option></select></label>
+  <label><input type="checkbox" id="f-uncertain"> high uncertainty (top 20%)</label>
+  <label>Sort <select id="f-sort"><option value="id">image id</option><option value="delta">v2 − v1.5 traced length</option><option value="uncertainty">v2 uncertainty</option><option value="rings">v2 ring tracks</option></select></label>
+  <input type="text" id="f-search" placeholder="image id">
+</div>
+<div id="summary"></div>
+<div id="grid"></div>
+
+<div id="detail">
+  <div id="stage"><div id="stack"></div></div>
+  <div id="side">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h2 id="d-title"></h2>
+      <div><button id="prev">◀</button> <button id="next">▶</button> <button id="close">✕</button></div>
+    </div>
+    <div id="d-badges"></div>
+    <h3>Layers (v2 crop, original pixels enlarged)</h3>
+    <div class="ctl" id="controls"></div>
+    <div class="legend note" style="margin-top:6px">
+      <span>coloured = observed ring segments</span><span>white dashed = inferred bridge (not a measurement)</span>
+      <span>dim red = rejected fragment</span><span>red dashed = rejected link</span><span>yellow circle = ambiguous end</span><span>white cross = ordering core (not a validated centre)</span>
+    </div>
+    <div style="margin-top:6px"><button id="fit">Fit</button> <button id="one">1 view px : 1 screen px</button> <span class="note">wheel = zoom, drag = pan</span></div>
+    <h3>Measurements (proxies)</h3>
+    <table id="d-table"></table>
+    <h3>v1.5.0 review panel</h3>
+    <img id="d-v15" alt="v1.5.0 panel">
+    <div id="alt-box"><h3 id="alt-title">Alternative v2 detector</h3><img id="d-alt" alt="alternative detector tracks"></div>
+    <h3>Polar view about ordering core</h3><img id="d-polar" alt="polar view">
+    <h3>Local spacing to next ring</h3><img id="d-spacing" alt="spacing view">
+    <h3>Full v2 panel</h3><img id="d-panel" alt="v2 panel">
+  </div>
+</div>
+
+<script>
+"use strict";
+const DATA = /*DATA*/;
+const $ = (id) => document.getElementById(id);
+const fmt = (v, d = 1) => (v === null || v === undefined || Number.isNaN(v)) ? "–" : (typeof v === "number" ? v.toFixed(d) : v);
+const quart = (key) => { const v = DATA.map((r) => r[key]).filter((x) => x !== null).sort((a, b) => a - b); return v[Math.floor(0.25 * (v.length - 1))]; };
+const lapQ = quart("laplacian"), conQ = quart("contrast");
+const changes = [...new Set(DATA.map((r) => r.change))].sort();
+changes.forEach((c) => $("f-change").add(new Option(c.replaceAll("_", " "), c)));
+[...new Set(DATA.flatMap((r) => r.visual))].sort().forEach((c) => $("f-visual").add(new Option(c.replaceAll("_", " "), c)));
+let visible = [], current = -1;
+
+function filtered() {
+  const f = (id) => $(id).value;
+  let rows = DATA.filter((r) =>
+    (!f("f-change") || r.change === f("f-change")) &&
+    (!f("f-split") || r.split === f("f-split")) &&
+    (!f("f-v2") || (f("f-v2") === "found") === r.v2.found) &&
+    (!f("f-visual") || r.visual.includes(f("f-visual"))) &&
+    (!f("f-quality") || (f("f-quality") === "blur" ? r.laplacian <= lapQ : r.contrast <= conQ)) &&
+    (!$("f-uncertain").checked || r.uncertain) &&
+    (!f("f-search") || r.id.toLowerCase().includes(f("f-search").toLowerCase())));
+  const key = f("f-sort");
+  const val = { id: (r) => r.id, delta: (r) => (r.v2.length || 0) - (r.v15.length || 0), uncertainty: (r) => r.v2.uncertainty ?? -1, rings: (r) => r.v2.rings };
+  rows.sort((a, b) => key === "id" ? a.id.localeCompare(b.id) : val[key](b) - val[key](a));
+  return rows;
+}
+
+function badges(r) {
+  const b = [`<span class="badge b-${r.change}">${r.change.replaceAll("_", " ")}</span>`, `<span class="badge">${r.split}</span>`];
+  if (r.uncertain) b.push('<span class="badge b-uncertain">uncertain</span>');
+  if (!r.v2.found) b.push(`<span class="badge">v2: ${r.v2.failure || "no pattern"}</span>`);
+  r.visual.forEach((c) => b.push(`<span class="badge">${c.replaceAll("_", " ")}</span>`));
+  return b.join("");
+}
+
+function render() {
+  visible = filtered();
+  const counts = {};
+  visible.forEach((r) => counts[r.change] = (counts[r.change] || 0) + 1);
+  $("summary").textContent = `${visible.length} of ${DATA.length} photographs · ` + Object.entries(counts).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v}`).join(" · ");
+  $("grid").innerHTML = visible.map((r, i) => `
+    <div class="card" data-i="${i}">
+      <div class="thumbs"><img loading="lazy" src="${r.v15_panel}" alt="v1.5.0"><img loading="lazy" src="${r.thumb}" alt="v2"></div>
+      <div class="meta"><span class="id">${r.id}</span> · v1.5 ${r.v15.rings} / v2 ${r.v2.rings} tracks<br>${badges(r)}</div>
+    </div>`).join("");
+  document.querySelectorAll(".card").forEach((c) => c.onclick = () => open(Number(c.dataset.i)));
+}
+["f-change", "f-split", "f-v2", "f-visual", "f-quality", "f-uncertain", "f-sort", "f-search"].forEach((id) => $(id).oninput = render);
+
+const LAYERS = [
+  ["original", "Original", 100, true], ["enhanced", "Enhanced (CLAHE)", 0, false], ["probability", "Ridge probability", 0, false],
+  ["uncertainty", "Uncertainty", 0, false], ["raw_ridges", "Raw ridges", 0, false], ["tracks", "Ring tracks", 100, true],
+];
+const state = Object.fromEntries(LAYERS.map(([k, , o, on]) => [k, { opacity: o, on }]));
+let view = { s: 1, x: 0, y: 0 }, natural = { w: 1, h: 1 };
+function buildControls() {
+  $("controls").innerHTML = LAYERS.map(([k, label]) =>
+    `<label><input type="checkbox" data-k="${k}" ${state[k].on ? "checked" : ""}> ${label}</label><input type="range" min="0" max="100" value="${state[k].opacity || 100}" data-o="${k}">`).join("");
+  $("controls").querySelectorAll("input[type=checkbox]").forEach((c) => c.onchange = () => { state[c.dataset.k].on = c.checked; applyLayers(); });
+  $("controls").querySelectorAll("input[type=range]").forEach((c) => c.oninput = () => { state[c.dataset.o].opacity = Number(c.value); state[c.dataset.o].on = true; c.previousElementSibling.querySelector("input").checked = true; applyLayers(); });
+}
+function applyLayers() {
+  for (const [k] of LAYERS) { const img = $("L-" + k); if (img) { img.style.opacity = state[k].on ? state[k].opacity / 100 : 0; } }
+}
+function applyView() { $("stack").style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.s})`; }
+function fit() {
+  const r = $("stage").getBoundingClientRect();
+  view.s = Math.min(r.width / natural.w, r.height / natural.h);
+  view.x = (r.width - natural.w * view.s) / 2; view.y = (r.height - natural.h * view.s) / 2; applyView();
+}
+function open(i) {
+  current = i; const r = visible[i];
+  if (location.hash.slice(1) !== r.id) history.replaceState(null, "", "#" + r.id);
+  $("detail").classList.add("open");
+  $("d-title").textContent = r.id;
+  $("d-badges").innerHTML = badges(r);
+  $("stack").innerHTML = LAYERS.filter(([k]) => r.layers[k]).map(([k]) => `<img id="L-${k}" src="${r.layers[k]}" alt="${k}">`).join("");
+  const first = $("L-original");
+  if (first) first.onload = () => { natural = { w: first.naturalWidth, h: first.naturalHeight }; $("stack").style.width = natural.w + "px"; $("stack").style.height = natural.h + "px"; fit(); };
+  applyLayers();
+  $("d-v15").src = r.v15_panel; $("d-polar").src = r.layers.polar || ""; $("d-spacing").src = r.layers.spacing || ""; $("d-panel").src = r.layers.panel || "";
+  $("alt-box").style.display = r.alt_panel ? "" : "none";
+  if (r.alt_panel) { $("d-alt").src = r.alt_panel; $("alt-title").textContent = `Alternative v2 detector (${r.alt ? r.alt.detector : ""}): ${r.alt ? r.alt.rings : "–"} tracks`; }
+  const rows = [
+    ["Ring tracks", r.v15.rings, r.v2.rings, 0], ["Tracks ≥ 80% coverage", r.v15.rings80, r.v2.rings80, 0],
+    ["Suspected switches (polar proxy)", r.v15.switches, r.v2.switches, 0], ["Visible traced length (px)", r.v15.length, r.v2.length, 0],
+    ["On-ridge fraction", r.v15.on_ridge, r.v2.on_ridge, 3], ["Inferred bridge length (px)", "–", r.v2.inferred, 0],
+    ["Ambiguous ends", "–", r.v2.ambiguous, 0], ["Image-space crossings", 0, r.v2.crossings, 0],
+    ["Mean ring uncertainty", "–", r.v2.uncertainty, 3],
+    ["v1.5 centre / tracking", `${r.v15.centre || "–"} / ${r.v15.tracking || "–"}`, `detector ${r.v2.detector}`, 0],
+    ["Sharpness (Laplacian var.)", "", r.laplacian, 0], ["Contrast (grey std)", "", r.contrast, 1],
+  ];
+  $("d-table").innerHTML = "<tr><th></th><th>v1.5.0</th><th>v2</th></tr>" + rows.map(([n, a, b, d]) => `<tr><td>${n}</td><td>${fmt(a, d)}</td><td>${fmt(b, d)}</td></tr>`).join("");
+}
+function close() { $("detail").classList.remove("open"); history.replaceState(null, "", location.pathname); }
+$("close").onclick = close; $("fit").onclick = fit;
+$("one").onclick = () => { const r = $("stage").getBoundingClientRect(); view.s = 1; view.x = (r.width - natural.w) / 2; view.y = (r.height - natural.h) / 2; applyView(); };
+$("prev").onclick = () => current > 0 && open(current - 1);
+$("next").onclick = () => current < visible.length - 1 && open(current + 1);
+document.addEventListener("keydown", (e) => {
+  if (!$("detail").classList.contains("open")) return;
+  if (e.key === "Escape") close(); else if (e.key === "ArrowLeft") $("prev").click(); else if (e.key === "ArrowRight") $("next").click();
+});
+$("stage").addEventListener("wheel", (e) => {
+  e.preventDefault(); const r = $("stage").getBoundingClientRect(), f = Math.exp(-e.deltaY * 0.0015);
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  view.x = mx - (mx - view.x) * f; view.y = my - (my - view.y) * f; view.s *= f; applyView();
+}, { passive: false });
+let drag = null;
+$("stage").addEventListener("mousedown", (e) => { drag = { x: e.clientX, y: e.clientY, vx: view.x, vy: view.y }; $("stage").style.cursor = "grabbing"; });
+window.addEventListener("mousemove", (e) => { if (drag) { view.x = drag.vx + e.clientX - drag.x; view.y = drag.vy + e.clientY - drag.y; applyView(); } });
+window.addEventListener("mouseup", () => { drag = null; $("stage").style.cursor = "grab"; });
+document.querySelectorAll("#side img").forEach((img) => img.onclick = () => window.open(img.src, "_blank"));
+window.addEventListener("resize", () => $("detail").classList.contains("open") && fit());
+buildControls(); render();
+function openFromHash() {
+  const id = decodeURIComponent(location.hash.slice(1));
+  const i = visible.findIndex((r) => r.id === id);
+  if (i >= 0) open(i);
+}
+window.addEventListener("hashchange", openFromHash);
+openFromHash();
+</script>
+</body>
+</html>

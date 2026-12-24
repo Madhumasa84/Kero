@@ -66,6 +66,12 @@ well. The timestamp must include an offset such as `+05:30` or `Z`. Add
 `--analysis-mode EXPERIMENTAL` to run the image-space prototype; `MOCK` remains
 the default.
 
+`--analysis-mode EXPERIMENTAL_AI` runs the optional centre-independent v2 ring
+extractor (see `docs/ring_extraction_v2.md`). It reads
+`ring_extraction.model_path` from `configs/application.yaml`; with no model,
+the result reports `SEGMENTATION_MODEL_UNAVAILABLE` instead of failing, and
+`ring_extraction.detector: classical` runs it without a model.
+
 ## Run the local API
 
 ```bash
@@ -80,6 +86,17 @@ Requests default to `MOCK`; set `analysis_mode` to `EXPERIMENTAL` for pixel-spac
 measurements. The response always uses the shared `AnalysisResult` contract.
 Review overlays are opt-in with `POST /analyze?include_overlays=true`; they are
 returned inline for that response and are not retained on disk.
+Analysis responses carry `Cache-Control: no-store`. The API admits up to four
+simultaneous analysis requests per process and runs one analysis at a time.
+If the queue fills, it returns HTTP 503 with `Retry-After`. The
+`max_pending_analyses` and `max_request_bytes` settings are in
+`configs/application.yaml`. The byte limit includes multipart overhead.
+
+For an installed wheel, deploy the `configs/` and `calibration/` directories
+together and set `KERASCAN_PROJECT_ROOT` to their parent before starting the API
+or CLI. The CLI also accepts `--project-root`. Restart the API after a
+configuration or calibration update so device listings and results use the same
+calibration snapshot.
 
 ```bash
 curl -X POST http://127.0.0.1:8000/analyze \

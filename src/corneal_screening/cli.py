@@ -29,17 +29,19 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--analysis-mode",
-        choices=["MOCK", "EXPERIMENTAL"],
+        choices=["MOCK", "EXPERIMENTAL", "EXPERIMENTAL_AI", "EXPERIMENTAL_HYBRID"],
         default="MOCK",
         help=(
             "MOCK is the default; EXPERIMENTAL returns uncalibrated "
-            "image-space measurements."
+            "image-space measurements; EXPERIMENTAL_AI runs the optional "
+            "centre-independent v2 ring extraction; EXPERIMENTAL_HYBRID runs "
+            "the optional v2.1 hybrid ring extraction."
         ),
     )
     parser.add_argument(
         "--project-root",
         default=None,
-        help="Project root containing configs/ (defaults to this checkout)",
+        help="Root containing configs/ (overrides KERASCAN_PROJECT_ROOT)",
     )
     return parser
 
@@ -57,24 +59,15 @@ def main(argv: list[str] | None = None) -> int:
             analysis_mode=args.analysis_mode,
         )
         application, registry = load_default_runtime(args.project_root)
-        record = registry.get(metadata.device_version)
-        if record is None:
-            from .pipeline import build_unknown_device_result
+        from .application.service import AnalysisService
 
-            result = build_unknown_device_result(
-                metadata,
-                software_version=application.software_version,
-            )
-        else:
-            from .pipeline import analyze_capture
-
-            result = analyze_capture(
-                args.image_path,
-                metadata,
-                record.configuration,
-                software_version=application.software_version,
-                experimental_configuration=application.experimental,
-            )
+        service = AnalysisService(
+            registry,
+            software_version=application.software_version,
+            experimental_configuration=application.experimental,
+            ring_extraction_configuration=application.ring_extraction,
+        )
+        result = service.analyze(args.image_path, metadata)
     except ValidationError as exc:
         print(
             "Invalid metadata: " + "; ".join(error["msg"] for error in exc.errors()),

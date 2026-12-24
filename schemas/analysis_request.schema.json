@@ -3,7 +3,9 @@
     "AnalysisMode": {
       "enum": [
         "MOCK",
-        "EXPERIMENTAL"
+        "EXPERIMENTAL",
+        "EXPERIMENTAL_AI",
+        "EXPERIMENTAL_HYBRID"
       ],
       "title": "AnalysisMode",
       "type": "string"

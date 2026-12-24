@@ -2,7 +2,9 @@
 
 The pipeline separates the input boundary, device configuration, image-space
 processing, artifact rendering and outcome policy. `MOCK` remains the default;
-`EXPERIMENTAL` runs the explicit non-diagnostic engineering stages.
+`EXPERIMENTAL` runs the explicit non-diagnostic engineering stages, and the
+optional `EXPERIMENTAL_AI` mode runs the centre-independent v2 ring extractor
+described in [ring_extraction_v2.md](ring_extraction_v2.md).
 
 ```mermaid
 flowchart LR
@@ -15,6 +17,7 @@ flowchart LR
     F --> H[Processing interfaces]
     H --> I[MOCK: stages NOT_RUN]
     H --> X[EXPERIMENTAL: quality + centre + polar + tracking + pixel features]
+    H --> Y[EXPERIMENTAL_AI: quality + ridge segmentation + centre-free ring tracks]
     G --> J[Shared outcome policy]
     I --> J
     J --> K[AnalysisResult JSON]
@@ -68,3 +71,13 @@ the local API, uses the shared contracts, and displays `null` values as
 unavailable rather than zero. See
 [experimental_pipeline.md](experimental_pipeline.md) for measurements,
 function interfaces and synthetic acceptance cases.
+
+`ring_extraction/` holds the v2 components: the synthetic generator, the
+classical and neural ridge evidence, subpixel chain tracing, centre-free
+ring assembly, evaluation metrics and review rendering. It imports neither
+the contracts nor FastAPI; `pipeline.py` converts its output into
+`AnalysisResult.image_space_rings`. Neural inference runs through OpenCV's
+DNN module from an ONNX file, so the runtime has no PyTorch dependency, and
+the model is loaded once per file version and can be pinned by SHA-256.
+`annotation/` is a separate loopback-only FastAPI app for ground-truth
+annotation; it is not mounted in the analysis API.

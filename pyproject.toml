@@ -29,12 +29,21 @@ ui = [
   "httpx==0.28.1",
   "streamlit==1.64.0",
 ]
+# Training only: runtime inference uses the exported ONNX file via OpenCV.
+train = [
+  "torch==2.16.0",
+  "onnx==1.24.0",
+]
 
 [project.scripts]
 kera-analyze = "corneal_screening.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"corneal_screening.annotation" = ["static/*.html"]
+"corneal_screening.application" = ["web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -61,3 +61,25 @@ def test_utc_timestamp_is_accepted():
         capture_timestamp=datetime(2026, 9, 8, 12, 0, tzinfo=timezone(timedelta(0))),
     )
     assert request.capture_timestamp.utcoffset() == timedelta(0)
+
+
+@pytest.mark.parametrize("timestamp", [0, 1.5, "0", "1750000000"])
+def test_epoch_values_cannot_replace_a_timestamp_with_explicit_timezone(
+    metadata, timestamp
+):
+    with pytest.raises(ValidationError):
+        AnalysisRequest.model_validate(
+            {**metadata.model_dump(mode="json"), "capture_timestamp": timestamp}
+        )
+
+
+@pytest.mark.parametrize("suffix", ["Z", "z"])
+def test_utc_timestamp_strings_keep_their_supported_case_variants(metadata, suffix):
+    request = AnalysisRequest.model_validate(
+        {
+            **metadata.model_dump(mode="json"),
+            "capture_timestamp": "2026-09-08T12:00:00" + suffix,
+        }
+    )
+
+    assert request.capture_timestamp.utcoffset() == timedelta(0)

@@ -15,8 +15,17 @@ artifacts/
 uploads/
 tmp/
 
-# Capture images must be kept outside Git, including synthetic local fixtures.
+# Keep captured images outside Git.
 *.jpg
 *.jpeg
 *.png
 *.webp
+
+# Real patient image archives and their Windows download markers.
+*.zip
+*:Zone.Identifier
+
+# Named synthetic fixtures are used for offline acceptance checks.
+!/tests/fixtures/images/*/*_synthetic_test.jpg
+!/tests/fixtures/images/*/*_synthetic_test.png
+.venv-train/

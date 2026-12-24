@@ -4,9 +4,12 @@ import hashlib
 
 import cv2
 import numpy as np
+import pytest
 
+from corneal_screening import pipeline
 from corneal_screening.contracts import (
     AnalysisMode,
+    CentreInformation,
     CentreStatus,
     ExperimentalConfiguration,
     FeatureStatus,
@@ -136,7 +139,8 @@ def test_ordered_ring_tracking_extracts_only_pixel_features():
     )
     assert features.status is FeatureStatus.EXTRACTED
     assert features.measurement_unit == "px"
-    assert features.mean_ring_spacing_px == 20.0
+    # Subpixel ridge positions on anti-aliased circles agree to hundredths.
+    assert features.mean_ring_spacing_px == pytest.approx(20.0, abs=0.05)
     assert features.sim_k1_diopters is None
     assert features.sim_k2_diopters is None
 
@@ -165,7 +169,7 @@ def test_experimental_pipeline_returns_reviewable_result_and_opt_in_overlays(
     assert result.status is ResultStatus.MANUAL_REVIEW
     assert result.analysis_mode is AnalysisMode.EXPERIMENTAL
     assert result.calibration_status.value == "UNVALIDATED"
-    assert result.processing_configuration_version == "experimental-v1.1.0"
+    assert result.processing_configuration_version == "experimental-v1.5.0"
     assert result.original_image_sha256 == hashlib.sha256(original_bytes).hexdigest()
     assert path.read_bytes() == original_bytes
     assert result.artifact_references == []
@@ -276,3 +280,82 @@ def test_missing_candidate_rows_can_be_serialized_as_json_nulls():
     assert tracking.rings
     assert "null" in encoded
     assert any(value is None for ring in tracking.rings for value in ring.radii_px)
+
+
+def test_tracking_exception_preserves_stage_failure_message(
+    valid_png_path, metadata, device_config, monkeypatch
+):
+    centre = CentreInformation(status=CentreStatus.DETECTED, x_px=32, y_px=32)
+    monkeypatch.setattr(pipeline, "estimate_centre", lambda *_: centre)
+
+    def failed_tracking(*args):
+        raise ValueError("simulated tracker failure")
+
+    monkeypatch.setattr(pipeline, "track_ring_candidates", failed_tracking)
+    result = analyze_capture(
+        valid_png_path,
+        metadata.model_copy(update={"analysis_mode": AnalysisMode.EXPERIMENTAL}),
+        device_config,
+    )
+    assert result.status is ResultStatus.MANUAL_REVIEW
+    assert ReasonCode.RING_CANDIDATES_NOT_FOUND in result.reason_codes
+    assert "ring candidate processing failed" in result.message
+    stage = next(
+        stage
+        for stage in result.stage_execution
+        if stage.stage_name is StageName.FEATURE_EXTRACTION
+    )
+    assert stage.state is StageState.BLOCKED
+    assert stage.message == "Blocked because ring candidate processing failed."
+
+
+def test_faint_inner_rings_can_be_tracked_after_bright_centre_support(
+    application_config,
+):
+    image = np.full((240, 300), 20, dtype=np.uint8)
+    location = (144, 115)
+    radii = (20, 30, 40, 50, 60)
+    for radius, intensity in zip(radii, (65, 68, 76, 218, 228), strict=True):
+        cv2.circle(image, location, radius, intensity, 2, cv2.LINE_AA)
+
+    configuration = application_config.experimental
+    centre = estimate_centre(image, configuration)
+    assert (centre.x_px, centre.y_px) == location
+    # Support is relative to the image's own ring contrast, so the faint
+    # concentric rings count alongside the two bright ones.
+    support = centre.diagnostics.supporting_bright_ring_radii_px
+    assert len(support) >= 4
+    np.testing.assert_allclose(support[:4], radii[:4], atol=1)
+    polar = sample_polar(image, centre, configuration)
+    candidates = detect_ring_candidates(polar, configuration)
+    tracking = track_ring_candidates(candidates, configuration)
+
+    assert tracking.status is RingTrackingStatus.TRACKED
+    assert tracking.tracked_ring_count == len(radii)
+    np.testing.assert_allclose(
+        [ring.mean_radius_px for ring in tracking.rings], radii, atol=1
+    )
+
+
+def test_enhanced_grayscale_recovers_faint_close_rings(application_config):
+    image = np.full((210, 230), 20, dtype=np.uint8)
+    radii = (18, 24, 30, 36, 42, 48)
+    for radius, intensity in zip(radii, (49, 49, 50, 59, 212, 225), strict=True):
+        cv2.circle(image, (114, 102), radius, intensity, 2, cv2.LINE_AA)
+
+    configuration = application_config.experimental
+    centre = estimate_centre(image, configuration)
+    standard = configuration.model_copy(update={"polar_enhance_close_rings": False})
+    standard_polar = sample_polar(image, centre, standard)
+    standard_candidates = detect_ring_candidates(standard_polar, standard)
+    assert track_ring_candidates(standard_candidates, standard).tracked_ring_count == 2
+
+    polar = sample_polar(image, centre, configuration)
+    assert polar.radii_px[1] - polar.radii_px[0] == 0.5
+    tracking = track_ring_candidates(
+        detect_ring_candidates(polar, configuration), configuration
+    )
+    assert tracking.tracked_ring_count == len(radii)
+    for ring, expected_radius in zip(tracking.rings, radii, strict=True):
+        assert ring.coverage_fraction == 1.0
+        np.testing.assert_allclose(ring.radii_px, expected_radius, atol=1)

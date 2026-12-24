@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<title>KERASCAN ring review</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2316181c'/%3E%3Cg fill='none' stroke='%23e9ebef' stroke-width='2'%3E%3Ccircle cx='16' cy='16' r='4'/%3E%3Ccircle cx='16' cy='16' r='9'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<a class="skip-link" href="#results">Skip to results</a>
+
+<header class="topbar">
+  <div class="brand">
+    <svg class="brand-mark" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="2.6"/><circle cx="12" cy="12" r="6.3"/><circle cx="12" cy="12" r="10"/></svg>
+    <span class="brand-name">KERASCAN</span>
+    <span class="brand-sub">Ring review</span>
+  </div>
+  <p class="notice">
+    <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.8 14.6 13.4H1.4Z"/><path d="M8 6.4v3.4M8 11.6v.1"/></svg>
+    <span>Engineering prototype. Not a diagnosis. Every result needs manual review.</span>
+  </p>
+  <div class="service" id="service" data-state="connecting">
+    <span class="service-dot" aria-hidden="true"></span>
+    <span id="service-text">Connecting to the analysis service</span>
+    <button type="button" class="link-button" id="service-retry" hidden>Retry</button>
+  </div>
+</header>
+
+<main class="workspace">
+  <form class="capture" id="capture-form" novalidate aria-labelledby="capture-title">
+    <h1 class="panel-title" id="capture-title">New capture</h1>
+
+    <div class="field">
+      <span class="field-label" id="photo-label">Photograph</span>
+      <label class="dropzone" id="dropzone">
+        <input class="visually-hidden" type="file" id="photo-input" accept=".jpg,.jpeg,.png,image/jpeg,image/png" aria-labelledby="photo-label" aria-describedby="photo-hint photo-error">
+        <span class="dropzone-empty">
+          <svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 10.5V2.5M4.8 5.4 8 2.2l3.2 3.2M2.5 10.5v2a1 1 0 0 0 1 1h9a1 1 0 0 0 1-1v-2"/></svg>
+          <span><strong>Choose a photograph</strong> or drop it anywhere</span>
+        </span>
+        <span class="dropzone-file" hidden>
+          <span class="file-name" id="file-name"></span>
+          <span class="file-meta" id="file-meta"></span>
+          <span class="file-replace">Replace</span>
+        </span>
+      </label>
+      <p class="hint" id="photo-hint">JPEG or PNG, up to 16 MB.</p>
+      <p class="error" id="photo-error" role="alert" hidden></p>
+    </div>
+
+    <fieldset class="field">
+      <legend class="field-label">Method</legend>
+      <div class="methods">
+        <label class="method">
+          <input type="radio" name="analysis_mode" value="EXPERIMENTAL_HYBRID" checked>
+          <span class="method-body"><span class="method-name">Hybrid tracks <span class="tag">v2.1</span></span><span class="method-note">Network ridges ordered ray by ray. Best on difficult photographs.</span></span>
+        </label>
+        <label class="method">
+          <input type="radio" name="analysis_mode" value="EXPERIMENTAL_AI">
+          <span class="method-body"><span class="method-name">Network tracks <span class="tag">v2.0</span></span><span class="method-note">Centre-free ridge chains, linked across gaps.</span></span>
+        </label>
+        <label class="method">
+          <input type="radio" name="analysis_mode" value="EXPERIMENTAL">
+          <span class="method-body"><span class="method-name">Single-centre tracker <span class="tag">v1.5</span></span><span class="method-note">Classical polar tracking. Adds pixel features.</span></span>
+        </label>
+        <label class="method">
+          <input type="radio" name="analysis_mode" value="MOCK">
+          <span class="method-body"><span class="method-name">Mock</span><span class="method-note">Checks the request only. No image analysis.</span></span>
+        </label>
+      </div>
+    </fieldset>
+
+    <div class="field-row">
+      <div class="field">
+        <label class="field-label" for="patient">Patient code</label>
+        <input class="input mono" id="patient" name="anonymous_patient_id" autocomplete="off" spellcheck="false" maxlength="128" placeholder="P001" required aria-describedby="patient-hint patient-error">
+        <p class="error" id="patient-error" role="alert" hidden></p>
+      </div>
+      <fieldset class="field">
+        <legend class="field-label">Eye</legend>
+        <div class="segmented" id="eye-group">
+          <label><input type="radio" name="eye" value="OD" required><span>OD <small>right</small></span></label>
+          <label><input type="radio" name="eye" value="OS"><span>OS <small>left</small></span></label>
+        </div>
+        <p class="error" id="eye-error" role="alert" hidden></p>
+      </fieldset>
+    </div>
+    <p class="hint hint-tight" id="patient-hint">Project-issued code only. Never a name.</p>
+
+    <div class="field-row">
+      <div class="field">
+        <label class="field-label" for="session">Session</label>
+        <input class="input mono" id="session" name="capture_session_id" autocomplete="off" spellcheck="false" maxlength="128" placeholder="S01" required aria-describedby="session-error">
+        <p class="error" id="session-error" role="alert" hidden></p>
+      </div>
+      <div class="field">
+        <label class="field-label" for="operator">Operator</label>
+        <input class="input mono" id="operator" name="operator_id" autocomplete="off" spellcheck="false" maxlength="128" placeholder="OP001" required aria-describedby="operator-error">
+        <p class="error" id="operator-error" role="alert" hidden></p>
+      </div>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="device">Device</label>
+      <select class="input" id="device" name="device_version" required aria-describedby="device-hint device-error">
+        <option value="">Loading devices</option>
+      </select>
+      <p class="hint" id="device-hint" hidden></p>
+      <p class="error" id="device-error" role="alert" hidden></p>
+    </div>
+
+    <div class="field">
+      <label class="field-label" for="captured">Captured at</label>
+      <input class="input" type="datetime-local" id="captured" name="capture_timestamp" step="1" required aria-describedby="captured-hint captured-error">
+      <p class="hint" id="captured-hint"></p>
+      <p class="error" id="captured-error" role="alert" hidden></p>
+    </div>
+
+    <label class="check">
+      <input type="checkbox" id="include-overlays">
+      <span>Also return the service's own review images</span>
+    </label>
+
+    <div class="submit-bar">
+      <p class="error" id="form-error" role="alert" hidden></p>
+      <div class="submit-row">
+        <button type="submit" class="button primary" id="run">
+          <span class="spinner" aria-hidden="true"></span>
+          <span id="run-label">Analyse photograph</span>
+        </button>
+        <button type="button" class="button" id="cancel" hidden>Cancel</button>
+      </div>
+    </div>
+  </form>
+
+  <section class="viewer" aria-label="Photograph and traced rings">
+    <div class="viewer-bar">
+      <div class="layers" role="group" aria-label="Layers">
+        <button type="button" class="chip" id="layer-traces" aria-pressed="true" disabled>Traces</button>
+        <button type="button" class="chip" id="layer-arcs" aria-pressed="true" disabled>Short arcs</button>
+        <button type="button" class="chip" id="layer-links" aria-pressed="true" disabled>Links</button>
+        <button type="button" class="chip" id="layer-region" aria-pressed="true" disabled>Region</button>
+        <button type="button" class="chip" id="layer-dim" aria-pressed="true" disabled>Dim photo</button>
+      </div>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button type="button" class="tool" id="zoom-out" aria-label="Zoom out" disabled><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9"/></svg></button>
+        <output class="zoom-value" id="zoom-value" aria-label="Zoom level">–</output>
+        <button type="button" class="tool" id="zoom-in" aria-label="Zoom in" disabled><svg class="icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8h9M8 3.5v9"/></svg></button>
+        <button type="button" class="tool wide" id="zoom-pattern" disabled>Fit rings</button>
+        <button type="button" class="tool wide" id="zoom-fit" disabled>Fit frame</button>
+      </div>
+    </div>
+
+    <div class="stage" id="stage" tabindex="0" role="group" aria-label="Photograph viewer. Use plus and minus to zoom, arrow keys to move, zero for the whole frame, T to show or hide traces." data-state="empty">
+      <div class="stage-empty" id="stage-empty">
+        <svg class="rings-glyph" viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="10"/><circle cx="60" cy="60" r="22"/><circle cx="60" cy="60" r="34"/><circle cx="60" cy="60" r="46"/><circle cx="60" cy="60" r="58"/></svg>
+        <p class="stage-empty-title">No photograph yet</p>
+        <p class="stage-empty-text">Choose a Placido photograph on the left, or drop one here. Traced rings are drawn over it after analysis.</p>
+      </div>
+      <div class="canvas" id="canvas" hidden>
+        <img id="photo" alt="Uploaded Placido photograph" draggable="false">
+        <svg id="overlay" aria-hidden="true" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="scan" id="scan" hidden><span></span></div>
+      <div class="drop-veil" id="drop-veil" hidden><p>Drop to load this photograph</p></div>
+      <div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+    </div>
+
+    <div class="legend" id="legend" hidden>
+      <span class="key"><i class="swatch full"></i>Near-complete, 80% or more of the circle</span>
+      <span class="key"><i class="swatch part"></i>Partial, 45–80%</span>
+      <span class="key"><i class="swatch arc"></i>Short arc, under 45%</span>
+      <span class="key"><i class="swatch link"></i>Inferred link, not observed</span>
+      <span class="legend-note">Bands group tracks for display. They are not validated thresholds.</span>
+    </div>
+  </section>
+
+  <section class="results" id="results" tabindex="-1" aria-labelledby="results-title">
+    <h2 class="panel-title" id="results-title">Result</h2>
+    <p class="visually-hidden" id="live" role="status" aria-live="polite"></p>
+    <div id="results-body">
+      <div class="results-empty">
+        <p>Nothing analysed yet.</p>
+        <p class="hint">A result lists every traced ring with how much of its circle was observed, the image statistics, each pipeline stage and the record needed to reproduce it.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

@@ -67,3 +67,50 @@ def test_validation_does_not_generate_clinical_status() -> None:
 
     assert errors == []
     assert isinstance(errors, list)
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("anonymous_patient_id", "Please enter an anonymous patient ID."),
+        ("eye", "Please select the captured eye."),
+        ("capture_session_id", "Please enter a capture session ID."),
+        ("device_version", "Please select a device version."),
+        ("operator_id", "Please enter an operator ID."),
+        ("capture_timestamp", "Please enter a capture timestamp."),
+    ],
+)
+def test_null_metadata_is_reported_as_missing(field, message):
+    metadata = dict(valid_metadata(), **{field: None})
+
+    errors = validate_form(metadata, "capture.png", b"image-data")
+
+    assert message in errors
+
+
+@pytest.mark.parametrize("value", [0, [], {}])
+def test_non_string_identifier_is_rejected(value):
+    metadata = dict(valid_metadata(), anonymous_patient_id=value)
+
+    errors = validate_form(metadata, "capture.png", b"image-data")
+
+    assert "Please enter an anonymous patient ID." in errors
+
+
+@pytest.mark.parametrize(
+    "value", ["Example Person", "example@invalid.test", "123456", "P001x"]
+)
+def test_patient_code_rejects_free_text_without_echoing_input(value):
+    errors = validate_form(
+        {**valid_metadata(), "anonymous_patient_id": value}, "capture.png", b"png"
+    )
+    assert errors == ["Use a project-issued patient code such as P001."]
+
+
+@pytest.mark.parametrize(
+    "value", ["P001", "SYNTHETIC001", "synthetic-subject-001", "demo-001"]
+)
+def test_documented_capture_codes_still_work(value):
+    assert not validate_form(
+        {**valid_metadata(), "anonymous_patient_id": value}, "capture.png", b"png"
+    )
