@@ -13,7 +13,9 @@ from .contracts import AnalysisRequest, Eye
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run KERASCAN Week 1 mock analysis")
+    parser = argparse.ArgumentParser(
+        description="Run the local KERASCAN image pipeline"
+    )
     parser.add_argument("image_path", help="Path to a JPEG or PNG image")
     parser.add_argument("--anonymous-patient-id", required=True)
     parser.add_argument("--eye", choices=[eye.value for eye in Eye], required=True)
@@ -26,9 +28,20 @@ def _parser() -> argparse.ArgumentParser:
         help="ISO-8601 timestamp with timezone, for example 2026-09-08T12:00:00+05:30",
     )
     parser.add_argument(
+        "--analysis-mode",
+        choices=["MOCK", "EXPERIMENTAL", "EXPERIMENTAL_AI", "EXPERIMENTAL_HYBRID"],
+        default="MOCK",
+        help=(
+            "MOCK is the default; EXPERIMENTAL returns uncalibrated "
+            "image-space measurements; EXPERIMENTAL_AI runs the optional "
+            "centre-independent v2 ring extraction; EXPERIMENTAL_HYBRID runs "
+            "the optional v2.1 hybrid ring extraction."
+        ),
+    )
+    parser.add_argument(
         "--project-root",
         default=None,
-        help="Project root containing configs/ (defaults to this checkout)",
+        help="Root containing configs/ (overrides KERASCAN_PROJECT_ROOT)",
     )
     return parser
 
@@ -43,25 +56,18 @@ def main(argv: list[str] | None = None) -> int:
             device_version=args.device_version,
             operator_id=args.operator_id,
             capture_timestamp=datetime.fromisoformat(args.capture_timestamp),
+            analysis_mode=args.analysis_mode,
         )
         application, registry = load_default_runtime(args.project_root)
-        record = registry.get(metadata.device_version)
-        if record is None:
-            from .pipeline import build_unknown_device_result
+        from .application.service import AnalysisService
 
-            result = build_unknown_device_result(
-                metadata,
-                software_version=application.software_version,
-            )
-        else:
-            from .pipeline import analyze_capture
-
-            result = analyze_capture(
-                args.image_path,
-                metadata,
-                record.configuration,
-                software_version=application.software_version,
-            )
+        service = AnalysisService(
+            registry,
+            software_version=application.software_version,
+            experimental_configuration=application.experimental,
+            ring_extraction_configuration=application.ring_extraction,
+        )
+        result = service.analyze(args.image_path, metadata)
     except ValidationError as exc:
         print(
             "Invalid metadata: " + "; ".join(error["msg"] for error in exc.errors()),

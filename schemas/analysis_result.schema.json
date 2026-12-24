@@ -2,7 +2,10 @@
   "$defs": {
     "AnalysisMode": {
       "enum": [
-        "MOCK"
+        "MOCK",
+        "EXPERIMENTAL",
+        "EXPERIMENTAL_AI",
+        "EXPERIMENTAL_HYBRID"
       ],
       "title": "AnalysisMode",
       "type": "string"
@@ -14,6 +17,23 @@
           "maxLength": 128,
           "minLength": 1,
           "title": "Artifact Type",
+          "type": "string"
+        },
+        "data_base64": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Data Base64"
+        },
+        "media_type": {
+          "default": "image/png",
+          "title": "Media Type",
           "type": "string"
         },
         "retained": {
@@ -35,15 +55,22 @@
           "title": "Sha256"
         },
         "uri": {
-          "maxLength": 1024,
-          "minLength": 1,
-          "title": "Uri",
-          "type": "string"
+          "anyOf": [
+            {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uri"
         }
       },
       "required": [
-        "artifact_type",
-        "uri"
+        "artifact_type"
       ],
       "title": "ArtifactReference",
       "type": "object"
@@ -58,6 +85,115 @@
       "title": "CalibrationStatus",
       "type": "string"
     },
+    "CentreDiagnostics": {
+      "additionalProperties": false,
+      "properties": {
+        "candidate_x_px": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate X Px"
+        },
+        "candidate_y_px": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate Y Px"
+        },
+        "edge_point_count": {
+          "minimum": 0,
+          "title": "Edge Point Count",
+          "type": "integer"
+        },
+        "peak_vote_count": {
+          "minimum": 0,
+          "title": "Peak Vote Count",
+          "type": "number"
+        },
+        "ring_angular_coverage": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Ring Angular Coverage",
+          "type": "array"
+        },
+        "ring_coherence": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ring Coherence"
+        },
+        "ring_pattern_radius_px": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ring Pattern Radius Px"
+        },
+        "search_region_xyxy_px": {
+          "items": {
+            "type": "number"
+          },
+          "maxItems": 4,
+          "minItems": 4,
+          "title": "Search Region Xyxy Px",
+          "type": "array"
+        },
+        "supporting_bright_ring_radii_px": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Supporting Bright Ring Radii Px",
+          "type": "array"
+        },
+        "supporting_edge_band_count": {
+          "minimum": 0,
+          "title": "Supporting Edge Band Count",
+          "type": "integer"
+        },
+        "supporting_edge_radii_px": {
+          "items": {
+            "type": "number"
+          },
+          "title": "Supporting Edge Radii Px",
+          "type": "array"
+        }
+      },
+      "required": [
+        "edge_point_count",
+        "peak_vote_count",
+        "supporting_edge_band_count",
+        "search_region_xyxy_px"
+      ],
+      "title": "CentreDiagnostics",
+      "type": "object"
+    },
     "CentreInformation": {
       "additionalProperties": false,
       "properties": {
@@ -65,6 +201,33 @@
           "default": "image_pixels_xy",
           "title": "Coordinate System",
           "type": "string"
+        },
+        "diagnostics": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CentreDiagnostics"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "experimental": {
+          "default": false,
+          "title": "Experimental",
+          "type": "boolean"
+        },
+        "failure_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReasonCode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "source": {
           "anyOf": [
@@ -118,6 +281,140 @@
       "title": "CentreStatus",
       "type": "string"
     },
+    "ExtractedRing": {
+      "additionalProperties": false,
+      "description": "One ring track in original image pixels, with no shape model imposed.\n\n``observed_segments`` hold only subpixel ridge points seen in the image.\nGaps between them are either left open or listed in ``inferred_links``.",
+      "properties": {
+        "angular_coverage_fraction": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Angular Coverage Fraction",
+          "type": "number"
+        },
+        "association": {
+          "default": "local_linking",
+          "enum": [
+            "local_linking",
+            "polar_ordered",
+            "local_arc"
+          ],
+          "title": "Association",
+          "type": "string"
+        },
+        "closed": {
+          "default": false,
+          "title": "Closed",
+          "type": "boolean"
+        },
+        "inferred_length_px": {
+          "minimum": 0,
+          "title": "Inferred Length Px",
+          "type": "number"
+        },
+        "inferred_links": {
+          "items": {
+            "$ref": "#/$defs/InferredRingLink"
+          },
+          "title": "Inferred Links",
+          "type": "array"
+        },
+        "mean_distance_from_core_px": {
+          "minimum": 0,
+          "title": "Mean Distance From Core Px",
+          "type": "number"
+        },
+        "mean_ridge_probability": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Mean Ridge Probability",
+          "type": "number"
+        },
+        "mean_uncertainty": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Mean Uncertainty",
+          "type": "number"
+        },
+        "median_local_spacing_px": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Median Local Spacing Px"
+        },
+        "observed_segment_sources": {
+          "anyOf": [
+            {
+              "items": {
+                "items": {
+                  "enum": [
+                    "network",
+                    "intensity"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Observed Segment Sources"
+        },
+        "observed_segments": {
+          "items": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "number"
+                }
+              ],
+              "type": "array"
+            },
+            "type": "array"
+          },
+          "minItems": 1,
+          "title": "Observed Segments",
+          "type": "array"
+        },
+        "ordered_index": {
+          "minimum": 1,
+          "title": "Ordered Index",
+          "type": "integer"
+        },
+        "visible_length_px": {
+          "minimum": 0,
+          "title": "Visible Length Px",
+          "type": "number"
+        }
+      },
+      "required": [
+        "ordered_index",
+        "observed_segments",
+        "visible_length_px",
+        "inferred_length_px",
+        "angular_coverage_fraction",
+        "mean_distance_from_core_px",
+        "mean_ridge_probability",
+        "mean_uncertainty"
+      ],
+      "title": "ExtractedRing",
+      "type": "object"
+    },
     "Eye": {
       "enum": [
         "OD",
@@ -129,6 +426,20 @@
     "FeatureMeasurements": {
       "additionalProperties": false,
       "properties": {
+        "angular_coverage_fraction": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Angular Coverage Fraction"
+        },
         "astigmatism_diopters": {
           "anyOf": [
             {
@@ -141,6 +452,11 @@
           "default": null,
           "title": "Astigmatism Diopters"
         },
+        "experimental": {
+          "default": false,
+          "title": "Experimental",
+          "type": "boolean"
+        },
         "mean_k_diopters": {
           "anyOf": [
             {
@@ -152,6 +468,70 @@
           ],
           "default": null,
           "title": "Mean K Diopters"
+        },
+        "mean_radial_asymmetry_px": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Radial Asymmetry Px"
+        },
+        "mean_ring_spacing_px": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Mean Ring Spacing Px"
+        },
+        "measurement_unit": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Measurement Unit"
+        },
+        "missing_sector_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Missing Sector Count"
+        },
+        "ring_spacing_stddev_px": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ring Spacing Stddev Px"
         },
         "sim_k1_diopters": {
           "anyOf": [
@@ -205,6 +585,223 @@
       "title": "ImageFormat",
       "type": "string"
     },
+    "ImageSpaceRingExtraction": {
+      "additionalProperties": false,
+      "description": "Centre-independent ring extraction (EXPERIMENTAL_AI, EXPERIMENTAL_HYBRID).",
+      "properties": {
+        "algorithm_version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Algorithm Version",
+          "type": "string"
+        },
+        "ambiguous_end_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Ambiguous End Count",
+          "type": "integer"
+        },
+        "analysed_region_xyxy": {
+          "anyOf": [
+            {
+              "maxItems": 4,
+              "minItems": 4,
+              "prefixItems": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "integer"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Analysed Region Xyxy"
+        },
+        "association_strategy": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Association Strategy"
+        },
+        "coordinate_system": {
+          "const": "image_pixels_xy",
+          "default": "image_pixels_xy",
+          "title": "Coordinate System",
+          "type": "string"
+        },
+        "detector": {
+          "enum": [
+            "ai",
+            "classical",
+            "hybrid"
+          ],
+          "title": "Detector",
+          "type": "string"
+        },
+        "experimental": {
+          "const": true,
+          "default": true,
+          "title": "Experimental",
+          "type": "boolean"
+        },
+        "failure_reasons": {
+          "items": {
+            "$ref": "#/$defs/ReasonCode"
+          },
+          "title": "Failure Reasons",
+          "type": "array"
+        },
+        "model_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Model Sha256"
+        },
+        "pattern_core": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Point2D"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "pattern_core_note": {
+          "default": "The pattern core orders tracks for display only; it is not a validated corneal or Placido centre.",
+          "title": "Pattern Core Note",
+          "type": "string"
+        },
+        "rejected_fragment_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Rejected Fragment Count",
+          "type": "integer"
+        },
+        "rejected_link_count": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Rejected Link Count",
+          "type": "integer"
+        },
+        "ring_identity_established": {
+          "const": false,
+          "default": false,
+          "title": "Ring Identity Established",
+          "type": "boolean"
+        },
+        "ring_period_px": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ring Period Px"
+        },
+        "rings": {
+          "items": {
+            "$ref": "#/$defs/ExtractedRing"
+          },
+          "title": "Rings",
+          "type": "array"
+        },
+        "status": {
+          "$ref": "#/$defs/RingTrackingStatus",
+          "default": "NOT_RUN"
+        },
+        "validity": {
+          "$ref": "#/$defs/MeasurementValidity",
+          "default": "UNAVAILABLE"
+        }
+      },
+      "required": [
+        "algorithm_version",
+        "detector"
+      ],
+      "title": "ImageSpaceRingExtraction",
+      "type": "object"
+    },
+    "InferredRingLink": {
+      "additionalProperties": false,
+      "description": "A bridge across a gap between two observed segments; not an observation.\n\n``display_path`` (v2.1) is an interpolated path for drawing the bridge\nonly; it is never a measured ridge position.",
+      "properties": {
+        "display_path": {
+          "anyOf": [
+            {
+              "items": {
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ],
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Display Path"
+        },
+        "end": {
+          "$ref": "#/$defs/Point2D"
+        },
+        "gap_px": {
+          "minimum": 0,
+          "title": "Gap Px",
+          "type": "number"
+        },
+        "start": {
+          "$ref": "#/$defs/Point2D"
+        }
+      },
+      "required": [
+        "start",
+        "end",
+        "gap_px"
+      ],
+      "title": "InferredRingLink",
+      "type": "object"
+    },
     "MeasurementValidity": {
       "enum": [
         "MEASURED",
@@ -235,6 +832,19 @@
     "QualityMeasurements": {
       "additionalProperties": false,
       "properties": {
+        "blur_laplacian_variance": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Blur Laplacian Variance"
+        },
         "brightness_mean": {
           "anyOf": [
             {
@@ -272,6 +882,11 @@
           "default": null,
           "title": "Contrast Stddev"
         },
+        "experimental": {
+          "default": false,
+          "title": "Experimental",
+          "type": "boolean"
+        },
         "image_height_px": {
           "anyOf": [
             {
@@ -298,10 +913,50 @@
           "default": null,
           "title": "Image Width Px"
         },
+        "missing_sector_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Missing Sector Count"
+        },
         "orientation_transformation": {
           "default": "none",
           "title": "Orientation Transformation",
           "type": "string"
+        },
+        "saturated_pixel_fraction": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Saturated Pixel Fraction"
+        },
+        "sector_count": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sector Count"
         },
         "source_format": {
           "anyOf": [
@@ -318,9 +973,37 @@
           "$ref": "#/$defs/QualityStatus",
           "default": "NOT_ASSESSED"
         },
+        "underexposed_pixel_fraction": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Underexposed Pixel Fraction"
+        },
         "validity": {
           "$ref": "#/$defs/MeasurementValidity",
           "default": "UNAVAILABLE"
+        },
+        "visible_ring_coverage_fraction": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Visible Ring Coverage Fraction"
         }
       },
       "title": "QualityMeasurements",
@@ -353,7 +1036,14 @@
         "IMAGE_READ_ERROR",
         "INVALID_METADATA",
         "CLINICAL_OUTPUT_BLOCKED",
-        "STAGE_NOT_IMPLEMENTED"
+        "STAGE_NOT_IMPLEMENTED",
+        "CENTRE_NOT_FOUND",
+        "CENTRE_UNRELIABLE",
+        "RING_CANDIDATES_NOT_FOUND",
+        "RING_TRACKING_INSUFFICIENT",
+        "POLAR_SAMPLING_FAILED",
+        "SEGMENTATION_MODEL_UNAVAILABLE",
+        "RING_PATTERN_NOT_FOUND"
       ],
       "title": "ReasonCode",
       "type": "string"
@@ -369,9 +1059,153 @@
       "title": "ResultStatus",
       "type": "string"
     },
+    "RingTrack": {
+      "additionalProperties": false,
+      "properties": {
+        "coverage_fraction": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Coverage Fraction",
+          "type": "number"
+        },
+        "mean_radius_px": {
+          "minimum": 0,
+          "title": "Mean Radius Px",
+          "type": "number"
+        },
+        "ordered_index": {
+          "minimum": 1,
+          "title": "Ordered Index",
+          "type": "integer"
+        },
+        "radii_px": {
+          "items": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Radii Px",
+          "type": "array"
+        },
+        "radius_asymmetry_px": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Radius Asymmetry Px"
+        },
+        "radius_range_px": {
+          "minimum": 0,
+          "title": "Radius Range Px",
+          "type": "number"
+        },
+        "validity_mask": {
+          "items": {
+            "type": "boolean"
+          },
+          "minItems": 1,
+          "title": "Validity Mask",
+          "type": "array"
+        }
+      },
+      "required": [
+        "ordered_index",
+        "mean_radius_px",
+        "radius_range_px",
+        "radius_asymmetry_px",
+        "coverage_fraction",
+        "radii_px",
+        "validity_mask"
+      ],
+      "title": "RingTrack",
+      "type": "object"
+    },
     "RingTrackingInformation": {
       "additionalProperties": false,
       "properties": {
+        "angle_samples_deg": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "number"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Angle Samples Deg"
+        },
+        "angular_coverage_fraction": {
+          "anyOf": [
+            {
+              "maximum": 1,
+              "minimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Angular Coverage Fraction"
+        },
+        "candidate_radii_by_angle_px": {
+          "anyOf": [
+            {
+              "items": {
+                "items": {
+                  "type": "number"
+                },
+                "type": "array"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Candidate Radii By Angle Px"
+        },
+        "experimental": {
+          "default": false,
+          "title": "Experimental",
+          "type": "boolean"
+        },
+        "failure_reasons": {
+          "items": {
+            "$ref": "#/$defs/ReasonCode"
+          },
+          "title": "Failure Reasons",
+          "type": "array"
+        },
+        "missing_sector_count": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Missing Sector Count"
+        },
         "ring_count": {
           "anyOf": [
             {
@@ -384,6 +1218,26 @@
           ],
           "default": null,
           "title": "Ring Count"
+        },
+        "rings": {
+          "items": {
+            "$ref": "#/$defs/RingTrack"
+          },
+          "title": "Rings",
+          "type": "array"
+        },
+        "sector_count": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sector Count"
         },
         "status": {
           "$ref": "#/$defs/RingTrackingStatus",
@@ -428,7 +1282,8 @@
     "RingTrackingStatus": {
       "enum": [
         "NOT_RUN",
-        "TRACKED"
+        "TRACKED",
+        "FAILED"
       ],
       "title": "RingTrackingStatus",
       "type": "string"
@@ -501,6 +1356,7 @@
         "QUALITY_ASSESSMENT",
         "CENTRE_DETECTION",
         "SEGMENTATION",
+        "POLAR_SAMPLING",
         "RING_TRACKING",
         "FEATURE_EXTRACTION",
         "OUTCOME_POLICY"
@@ -598,6 +1454,17 @@
     "features": {
       "$ref": "#/$defs/FeatureMeasurements"
     },
+    "image_space_rings": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ImageSpaceRingExtraction"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "message": {
       "minLength": 1,
       "title": "Message",
@@ -622,6 +1489,18 @@
       "default": null,
       "title": "Original Image Sha256"
     },
+    "processing_configuration_version": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Processing Configuration Version"
+    },
     "quality_measurements": {
       "$ref": "#/$defs/QualityMeasurements"
     },
@@ -637,14 +1516,13 @@
       "$ref": "#/$defs/RingTrackingInformation"
     },
     "schema_version": {
-      "default": "1.0.0",
-      "maxLength": 32,
-      "minLength": 1,
+      "const": "1.1.0",
+      "default": "1.1.0",
       "title": "Schema Version",
       "type": "string"
     },
     "screening_disclaimer": {
-      "default": "Screening/referral support only; not a diagnosis. Pentacam and clinician review are required for confirmation.",
+      "default": "Engineering prototype only; not a diagnosis or a normal screening result. Experimental results require manual review; clinical confirmation requires Pentacam and clinician review.",
       "title": "Screening Disclaimer",
       "type": "string"
     },

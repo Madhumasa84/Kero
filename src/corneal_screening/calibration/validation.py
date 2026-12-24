@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from ..audit.hashing import hash_device_configuration
 from ..contracts import (
@@ -27,7 +27,7 @@ def _read_model(path: Path, model_type: type[_ModelT]) -> _ModelT | None:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
         return model_type.model_validate(value)
-    except (OSError, json.JSONDecodeError, ValidationError, TypeError):
+    except (OSError, ValueError, TypeError, RecursionError):
         return None
 
 

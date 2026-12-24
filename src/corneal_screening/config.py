@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from os import environ
 from pathlib import Path
 
 import yaml
@@ -62,13 +63,18 @@ def load_device_configuration(
     if config.calibration_package_path is None:
         return config
 
-    root = (
-        Path(project_root)
-        if project_root is not None
-        else config_path.resolve().parents[2]
-    )
     package_path = Path(config.calibration_package_path)
     if not package_path.is_absolute():
+        if project_root is not None:
+            root = Path(project_root)
+        else:
+            try:
+                root = config_path.resolve().parents[2]
+            except IndexError as exc:
+                raise ConfigurationError(
+                    f"cannot infer project_root for relative calibration package "
+                    f"path in {config_path}; provide project_root explicitly"
+                ) from exc
         package_path = root / package_path
     return config.model_copy(
         update={"calibration_package_path": str(package_path.resolve())}
@@ -122,12 +128,32 @@ class DeviceRegistry:
 def load_default_runtime(
     project_root: str | Path | None = None,
 ) -> tuple[ApplicationConfiguration, DeviceRegistry]:
-    root = (
-        Path(project_root)
-        if project_root is not None
-        else Path(__file__).resolve().parents[2]
-    )
+    if project_root is None:
+        project_root = (
+            environ.get("KERASCAN_PROJECT_ROOT")
+            or (Path(__file__).resolve().parents[2])
+        )
+    root = Path(project_root).resolve()
+    if not (root / "configs" / "application.yaml").is_file():
+        raise ConfigurationError(
+            f"no configs/application.yaml under {root}; set KERASCAN_PROJECT_ROOT "
+            "to the directory containing the deployment configs"
+        )
     application = load_application_configuration(root / "configs" / "application.yaml")
+    # Relative model paths are resolved against the project root.
+    rings = application.ring_extraction
+    if rings.model_path is not None and not Path(rings.model_path).is_absolute():
+        rings = rings.model_copy(update={"model_path": str(root / rings.model_path)})
+    hybrid = rings.hybrid
+    if hybrid.model_path is not None and not Path(hybrid.model_path).is_absolute():
+        rings = rings.model_copy(
+            update={
+                "hybrid": hybrid.model_copy(
+                    update={"model_path": str(root / hybrid.model_path)}
+                )
+            }
+        )
+    application = application.model_copy(update={"ring_extraction": rings})
     devices_directory = root / application.devices_directory
     registry = DeviceRegistry.from_directory(devices_directory, project_root=root)
     return application, registry

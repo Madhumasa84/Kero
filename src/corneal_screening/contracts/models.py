@@ -10,14 +10,15 @@ from __future__ import annotations
 import json
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 SCREENING_DISCLAIMER = (
-    "Screening/referral support only; not a diagnosis. Pentacam and clinician "
-    "review are required for confirmation."
+    "Engineering prototype only; not a diagnosis or a normal screening result. "
+    "Experimental results require manual review; clinical confirmation requires "
+    "Pentacam and clinician review."
 )
 _AWARE_DATETIME_JSON_SCHEMA = {
     "description": "RFC 3339 date-time with an explicit timezone offset.",
@@ -43,6 +44,9 @@ class Eye(str, Enum):
 
 class AnalysisMode(str, Enum):
     MOCK = "MOCK"
+    EXPERIMENTAL = "EXPERIMENTAL"
+    EXPERIMENTAL_AI = "EXPERIMENTAL_AI"
+    EXPERIMENTAL_HYBRID = "EXPERIMENTAL_HYBRID"
 
 
 class ResultStatus(str, Enum):
@@ -71,6 +75,13 @@ class ReasonCode(str, Enum):
     INVALID_METADATA = "INVALID_METADATA"
     CLINICAL_OUTPUT_BLOCKED = "CLINICAL_OUTPUT_BLOCKED"
     STAGE_NOT_IMPLEMENTED = "STAGE_NOT_IMPLEMENTED"
+    CENTRE_NOT_FOUND = "CENTRE_NOT_FOUND"
+    CENTRE_UNRELIABLE = "CENTRE_UNRELIABLE"
+    RING_CANDIDATES_NOT_FOUND = "RING_CANDIDATES_NOT_FOUND"
+    RING_TRACKING_INSUFFICIENT = "RING_TRACKING_INSUFFICIENT"
+    POLAR_SAMPLING_FAILED = "POLAR_SAMPLING_FAILED"
+    SEGMENTATION_MODEL_UNAVAILABLE = "SEGMENTATION_MODEL_UNAVAILABLE"
+    RING_PATTERN_NOT_FOUND = "RING_PATTERN_NOT_FOUND"
 
 
 class StageName(str, Enum):
@@ -81,6 +92,7 @@ class StageName(str, Enum):
     QUALITY_ASSESSMENT = "QUALITY_ASSESSMENT"
     CENTRE_DETECTION = "CENTRE_DETECTION"
     SEGMENTATION = "SEGMENTATION"
+    POLAR_SAMPLING = "POLAR_SAMPLING"
     RING_TRACKING = "RING_TRACKING"
     FEATURE_EXTRACTION = "FEATURE_EXTRACTION"
     OUTCOME_POLICY = "OUTCOME_POLICY"
@@ -119,6 +131,7 @@ class CentreStatus(str, Enum):
 class RingTrackingStatus(str, Enum):
     NOT_RUN = "NOT_RUN"
     TRACKED = "TRACKED"
+    FAILED = "FAILED"
 
 
 class FeatureStatus(str, Enum):
@@ -131,10 +144,17 @@ class MeasurementValidity(str, Enum):
     UNAVAILABLE = "UNAVAILABLE"
 
 
-def _require_timezone(value: datetime | None) -> datetime | None:
+def _require_timezone(value: datetime | str | None) -> datetime | str | None:
     if value is None:
         return None
-    if value.tzinfo is None or value.utcoffset() is None:
+    timestamp = value
+    if isinstance(value, str):
+        timestamp = datetime.fromisoformat(
+            value[:-1] + "Z" if value.endswith("z") else value
+        )
+    if not isinstance(timestamp, datetime):
+        raise ValueError("timestamp must be a datetime or ISO-8601 string")
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
         raise ValueError("timestamp must include a timezone offset")
     return value
 
@@ -142,7 +162,7 @@ def _require_timezone(value: datetime | None) -> datetime | None:
 class AnalysisRequest(ContractModel):
     """Metadata submitted with one original capture image."""
 
-    schema_version: str = Field(default="1.0.0", min_length=1, max_length=32)
+    schema_version: Literal["1.1.0"] = "1.1.0"
     anonymous_patient_id: str = Field(min_length=1, max_length=128)
     eye: Eye
     capture_session_id: str = Field(min_length=1, max_length=128)
@@ -151,7 +171,7 @@ class AnalysisRequest(ContractModel):
     capture_timestamp: datetime = Field(json_schema_extra=_AWARE_DATETIME_JSON_SCHEMA)
     analysis_mode: AnalysisMode = AnalysisMode.MOCK
 
-    _capture_timestamp_timezone = field_validator("capture_timestamp")(
+    _capture_timestamp_timezone = field_validator("capture_timestamp", mode="before")(
         _require_timezone
     )
 
@@ -246,16 +266,121 @@ class UiPreferences(ContractModel):
     theme: str = "default"
 
 
+class ExperimentalConfiguration(ContractModel):
+    """Versioned engineering parameters; none are validated capture rules."""
+
+    configuration_version: str = Field(
+        default="experimental-v1.5.0", min_length=1, max_length=64
+    )
+    max_analysis_side_px: int = Field(default=1200, ge=128)
+    ring_background_window_px: int = Field(default=15, ge=3, le=255)
+    edge_gradient_floor: float = Field(default=45.0, gt=0)
+    centre_radius_min_fraction: float = Field(default=0.015, gt=0, lt=0.5)
+    centre_radius_max_fraction: float = Field(default=0.46, gt=0, lt=0.5)
+    centre_radius_step_fraction: float = Field(default=0.002, gt=0, lt=0.1)
+    centre_min_supporting_rings: int = Field(default=2, ge=1)
+    centre_min_ring_angular_coverage: float = Field(default=0.28, gt=0, le=1)
+    centre_min_bright_ring_intensity: float = Field(default=70.0, ge=0, le=255)
+    centre_candidate_count: int = Field(default=12, ge=1, le=100)
+    centre_refine_search_fraction: float = Field(default=1.0, gt=0, le=2)
+    centre_refine_inner_fraction: float = Field(default=0.5, gt=0, le=1)
+    centre_min_ring_coherence: float = Field(default=0.18, ge=0, le=1)
+    polar_angle_samples: int = Field(default=360, ge=36, le=1440)
+    polar_enhance_close_rings: bool = True
+    polar_radial_step_px: float = Field(default=1.0, gt=0, le=10)
+    polar_min_radius_px: float = Field(default=3.0, ge=0)
+    polar_max_radius_fraction: float = Field(default=0.46, gt=0, lt=0.5)
+    candidate_min_intensity: float = Field(default=35.0, ge=0, le=255)
+    candidate_min_prominence: float = Field(default=12.0, ge=0, le=255)
+    candidate_min_spacing_px: float = Field(default=4.0, gt=0)
+    candidate_prominence_window_px: int = Field(default=5, ge=2, le=32)
+    quality_dark_pixel_threshold: int = Field(default=8, ge=0, le=254)
+    quality_saturated_pixel_threshold: int = Field(default=250, ge=1, le=255)
+    quality_sector_count: int = Field(default=36, ge=4, le=360)
+    sector_min_detection_fraction: float = Field(default=0.5, gt=0, le=1)
+    tracking_max_radius_step_px: float = Field(default=5.0, gt=0)
+    tracking_max_step_spacing_fraction: float = Field(default=0.4, gt=0, le=1)
+    tracking_max_gap_samples: int = Field(default=60, ge=0, le=1440)
+    tracking_min_observations: int = Field(default=18, ge=1)
+    tracking_min_coverage_fraction: float = Field(default=0.45, gt=0, le=1)
+    tracking_min_ring_count_for_features: int = Field(default=2, ge=1)
+
+    @model_validator(mode="after")
+    def _validate_radius_ranges(self) -> ExperimentalConfiguration:
+        if self.centre_radius_min_fraction >= self.centre_radius_max_fraction:
+            raise ValueError("centre minimum radius fraction must be below maximum")
+        if self.quality_dark_pixel_threshold >= self.quality_saturated_pixel_threshold:
+            raise ValueError("dark pixel threshold must be below saturated threshold")
+        if self.polar_angle_samples % 2 != 0:
+            raise ValueError(
+                "polar_angle_samples must be even for opposite-angle metrics"
+            )
+        return self
+
+
+class HybridRingExtractionConfiguration(ContractModel):
+    """Settings for the optional v2.1 hybrid extraction (EXPERIMENTAL_HYBRID).
+
+    The hybrid reuses the v2.0 segmentation model unless ``model_path`` names
+    another one. None of these values is a validated capture or clinical
+    threshold.
+    """
+
+    configuration_version: str = Field(
+        default="experimental-v2.1.1", min_length=1, max_length=64
+    )
+    model_path: str | None = Field(default=None, min_length=1, max_length=1024)
+    model_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    # Add intensity ridge maxima that the network confirms (strategy C);
+    # False keeps network evidence only (strategy B).
+    classical_evidence: bool = True
+    # Longer frame side above which the pattern is first localised at this
+    # size; 0 runs full-resolution inference on the whole frame.
+    roi_search_side_px: int = Field(default=1024, ge=0, le=16384)
+
+
+class RingExtractionConfiguration(ContractModel):
+    """Settings for the optional centre-independent v2 extraction mode.
+
+    None of these values is a validated capture or clinical threshold.
+    """
+
+    configuration_version: str = Field(
+        default="experimental-v2.0.0", min_length=1, max_length=64
+    )
+    detector: Literal["ai", "classical"] = "ai"
+    model_path: str | None = Field(default=None, min_length=1, max_length=1024)
+    model_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    ridge_low_threshold: float = Field(default=0.35, gt=0, lt=1)
+    ridge_high_threshold: float = Field(default=0.55, gt=0, lt=1)
+    min_chain_pattern_probability: float = Field(default=0.5, ge=0, le=1)
+    flip_test_time_augmentation: bool = True
+    hybrid: HybridRingExtractionConfiguration = Field(
+        default_factory=HybridRingExtractionConfiguration
+    )
+
+    @model_validator(mode="after")
+    def _validate_thresholds(self) -> RingExtractionConfiguration:
+        if self.ridge_low_threshold >= self.ridge_high_threshold:
+            raise ValueError("ridge low threshold must be below the high threshold")
+        return self
+
+
 class ApplicationConfiguration(ContractModel):
     software_version: str = Field(min_length=1, max_length=64)
     default_analysis_mode: AnalysisMode = AnalysisMode.MOCK
     host: str = "127.0.0.1"
     port: int = Field(default=8000, gt=0, le=65535)
     max_request_bytes: int = Field(gt=0)
+    max_pending_analyses: int = Field(default=4, ge=1)
     storage: StorageConfiguration
     safety: SafetyConfiguration
     ui_preferences: UiPreferences
     devices_directory: str = Field(min_length=1)
+    experimental: ExperimentalConfiguration
+    ring_extraction: RingExtractionConfiguration = Field(
+        default_factory=RingExtractionConfiguration
+    )
 
 
 class CalibrationManifest(ContractModel):
@@ -266,7 +391,9 @@ class CalibrationManifest(ContractModel):
     created_at: datetime = Field(json_schema_extra=_AWARE_DATETIME_JSON_SCHEMA)
     source: str | None = None
 
-    _created_at_timezone = field_validator("created_at")(_require_timezone)
+    _created_at_timezone = field_validator("created_at", mode="before")(
+        _require_timezone
+    )
 
 
 class CameraIntrinsicsPackage(ContractModel):
@@ -293,7 +420,9 @@ class CalibrationResults(ContractModel):
     )
     notes: str = ""
 
-    _validated_at_timezone = field_validator("validated_at")(_require_timezone)
+    _validated_at_timezone = field_validator("validated_at", mode="before")(
+        _require_timezone
+    )
 
 
 class CalibrationValidation(ContractModel):
@@ -317,12 +446,17 @@ class StageExecution(ContractModel):
     reason_codes: list[ReasonCode] = Field(default_factory=list)
     message: str
 
-    _started_at_timezone = field_validator("started_at")(_require_timezone)
-    _finished_at_timezone = field_validator("finished_at")(_require_timezone)
+    _started_at_timezone = field_validator("started_at", mode="before")(
+        _require_timezone
+    )
+    _finished_at_timezone = field_validator("finished_at", mode="before")(
+        _require_timezone
+    )
 
 
 class QualityMeasurements(ContractModel):
     status: QualityStatus = QualityStatus.NOT_ASSESSED
+    experimental: bool = False
     image_width_px: int | None = Field(default=None, gt=0)
     image_height_px: int | None = Field(default=None, gt=0)
     channel_count: int | None = Field(default=None, gt=0)
@@ -330,6 +464,12 @@ class QualityMeasurements(ContractModel):
     orientation_transformation: str = "none"
     brightness_mean: float | None = None
     contrast_stddev: float | None = None
+    blur_laplacian_variance: float | None = Field(default=None, ge=0)
+    underexposed_pixel_fraction: float | None = Field(default=None, ge=0, le=1)
+    saturated_pixel_fraction: float | None = Field(default=None, ge=0, le=1)
+    visible_ring_coverage_fraction: float | None = Field(default=None, ge=0, le=1)
+    missing_sector_count: int | None = Field(default=None, ge=0)
+    sector_count: int | None = Field(default=None, gt=0)
     validity: MeasurementValidity = MeasurementValidity.UNAVAILABLE
 
 
@@ -338,40 +478,188 @@ class Point2D(ContractModel):
     y_px: float
 
 
+class CentreDiagnostics(ContractModel):
+    candidate_x_px: float | None = None
+    candidate_y_px: float | None = None
+    edge_point_count: int = Field(ge=0)
+    peak_vote_count: float = Field(ge=0)
+    supporting_edge_band_count: int = Field(ge=0)
+    supporting_edge_radii_px: list[float] = Field(default_factory=list)
+    supporting_bright_ring_radii_px: list[float] = Field(default_factory=list)
+    ring_angular_coverage: list[float] = Field(default_factory=list)
+    search_region_xyxy_px: list[float] = Field(min_length=4, max_length=4)
+    # Rotational coherence (0-1) of the inner ring profiles about the candidate.
+    ring_coherence: float | None = Field(default=None, ge=0, le=1)
+    # Outer radius of the ring pattern seen from the candidate; bounds sampling.
+    ring_pattern_radius_px: float | None = Field(default=None, gt=0)
+
+
 class CentreInformation(ContractModel):
     status: CentreStatus = CentreStatus.NOT_DETECTED
     x_px: float | None = None
     y_px: float | None = None
     coordinate_system: str = "image_pixels_xy"
     source: str | None = None
+    experimental: bool = False
+    diagnostics: CentreDiagnostics | None = None
+    failure_reason: ReasonCode | None = None
+
+    @model_validator(mode="after")
+    def _validate_centre_coordinates(self) -> CentreInformation:
+        if self.status is CentreStatus.DETECTED and (
+            self.x_px is None or self.y_px is None
+        ):
+            raise ValueError("a detected centre requires both image coordinates")
+        if self.status is CentreStatus.NOT_DETECTED and (
+            self.x_px is not None or self.y_px is not None
+        ):
+            raise ValueError("an undetected centre must use null coordinates")
+        if self.status is CentreStatus.DETECTED and self.failure_reason is not None:
+            raise ValueError("a detected centre cannot contain a failure reason")
+        return self
+
+
+class RingTrack(ContractModel):
+    ordered_index: int = Field(ge=1)
+    mean_radius_px: float = Field(ge=0)
+    radius_range_px: float = Field(ge=0)
+    radius_asymmetry_px: float | None = Field(ge=0)
+    coverage_fraction: float = Field(ge=0, le=1)
+    radii_px: list[float | None] = Field(min_length=1)
+    validity_mask: list[bool] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _validate_observation_lengths(self) -> RingTrack:
+        if len(self.radii_px) != len(self.validity_mask):
+            raise ValueError("radii_px and validity_mask must have the same length")
+        if any(
+            valid != (radius is not None)
+            for valid, radius in zip(self.validity_mask, self.radii_px, strict=True)
+        ):
+            raise ValueError("missing ring observations must use null and valid=false")
+        return self
 
 
 class RingTrackingInformation(ContractModel):
     status: RingTrackingStatus = RingTrackingStatus.NOT_RUN
+    experimental: bool = False
     ring_count: int | None = Field(default=None, gt=0)
     tracked_ring_count: int | None = Field(default=None, gt=0)
     tracked_points: list[Point2D] | None = None
+    angle_samples_deg: list[float] | None = None
+    candidate_radii_by_angle_px: list[list[float]] | None = None
+    rings: list[RingTrack] = Field(default_factory=list)
+    angular_coverage_fraction: float | None = Field(default=None, ge=0, le=1)
+    missing_sector_count: int | None = Field(default=None, ge=0)
+    sector_count: int | None = Field(default=None, gt=0)
+    failure_reasons: list[ReasonCode] = Field(default_factory=list)
+    validity: MeasurementValidity = MeasurementValidity.UNAVAILABLE
+
+
+class InferredRingLink(ContractModel):
+    """A bridge across a gap between two observed segments; not an observation.
+
+    ``display_path`` (v2.1) is an interpolated path for drawing the bridge
+    only; it is never a measured ridge position.
+    """
+
+    start: Point2D
+    end: Point2D
+    gap_px: float = Field(ge=0)
+    display_path: list[tuple[float, float]] | None = None
+
+
+class ExtractedRing(ContractModel):
+    """One ring track in original image pixels, with no shape model imposed.
+
+    ``observed_segments`` hold only subpixel ridge points seen in the image.
+    Gaps between them are either left open or listed in ``inferred_links``.
+    """
+
+    ordered_index: int = Field(ge=1)
+    observed_segments: list[list[tuple[float, float]]] = Field(min_length=1)
+    inferred_links: list[InferredRingLink] = Field(default_factory=list)
+    closed: bool = False
+    visible_length_px: float = Field(ge=0)
+    inferred_length_px: float = Field(ge=0)
+    angular_coverage_fraction: float = Field(ge=0, le=1)
+    mean_distance_from_core_px: float = Field(ge=0)
+    median_local_spacing_px: float | None = Field(default=None, ge=0)
+    mean_ridge_probability: float = Field(ge=0, le=1)
+    mean_uncertainty: float = Field(ge=0, le=1)
+    # How the segments were associated: v2.0 centre-free linking, v2.1 ordered
+    # polar association, or a v2.1 arc kept from local linking only.
+    association: Literal["local_linking", "polar_ordered", "local_arc"] = (
+        "local_linking"
+    )
+    # v2.1: per observed point, the evidence that located it ("network" ridge
+    # probability, or an "intensity" ridge of the photograph that the network
+    # confirms). None when every point comes from the network.
+    observed_segment_sources: list[list[Literal["network", "intensity"]]] | None = None
+
+
+class ImageSpaceRingExtraction(ContractModel):
+    """Centre-independent ring extraction (EXPERIMENTAL_AI, EXPERIMENTAL_HYBRID)."""
+
+    status: RingTrackingStatus = RingTrackingStatus.NOT_RUN
+    experimental: Literal[True] = True
+    algorithm_version: str = Field(min_length=1, max_length=64)
+    detector: Literal["ai", "classical", "hybrid"]
+    model_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    coordinate_system: Literal["image_pixels_xy"] = "image_pixels_xy"
+    ring_identity_established: Literal[False] = False
+    pattern_core: Point2D | None = None
+    pattern_core_note: str = (
+        "The pattern core orders tracks for display only; it is not a validated "
+        "corneal or Placido centre."
+    )
+    ring_period_px: float | None = Field(default=None, gt=0)
+    rings: list[ExtractedRing] = Field(default_factory=list)
+    ambiguous_end_count: int = Field(default=0, ge=0)
+    rejected_link_count: int = Field(default=0, ge=0)
+    rejected_fragment_count: int = Field(default=0, ge=0)
+    # v2.1: "polar_association", or "v2_fallback" when no pattern core was
+    # found and the v2.0 result is returned unchanged.
+    association_strategy: str | None = Field(default=None, max_length=64)
+    # v2.1: frame region (x0, y0, x1, y1) where full-resolution inference ran.
+    analysed_region_xyxy: tuple[int, int, int, int] | None = None
+    failure_reasons: list[ReasonCode] = Field(default_factory=list)
     validity: MeasurementValidity = MeasurementValidity.UNAVAILABLE
 
 
 class FeatureMeasurements(ContractModel):
     status: FeatureStatus = FeatureStatus.NOT_RUN
+    experimental: bool = False
+    measurement_unit: str | None = None
     sim_k1_diopters: float | None = None
     sim_k2_diopters: float | None = None
     mean_k_diopters: float | None = None
     astigmatism_diopters: float | None = None
+    mean_ring_spacing_px: float | None = Field(default=None, ge=0)
+    ring_spacing_stddev_px: float | None = Field(default=None, ge=0)
+    mean_radial_asymmetry_px: float | None = Field(default=None, ge=0)
+    angular_coverage_fraction: float | None = Field(default=None, ge=0, le=1)
+    missing_sector_count: int | None = Field(default=None, ge=0)
     validity: MeasurementValidity = MeasurementValidity.UNAVAILABLE
 
 
 class ArtifactReference(ContractModel):
     artifact_type: str = Field(min_length=1, max_length=128)
-    uri: str = Field(min_length=1, max_length=1024)
+    uri: str | None = Field(default=None, min_length=1, max_length=1024)
+    media_type: str = "image/png"
+    data_base64: str | None = None
     sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     retained: bool = False
 
+    @model_validator(mode="after")
+    def _require_artifact_payload(self) -> ArtifactReference:
+        if (self.uri is None) == (self.data_base64 is None):
+            raise ValueError("provide exactly one of uri or data_base64")
+        return self
+
 
 class AnalysisResult(ContractModel):
-    schema_version: str = Field(default="1.0.0", min_length=1, max_length=32)
+    schema_version: Literal["1.1.0"] = "1.1.0"
     software_version: str = Field(min_length=1, max_length=64)
     analysis_id: UUID
     analysis_mode: AnalysisMode
@@ -391,16 +679,18 @@ class AnalysisResult(ContractModel):
     )
     calibration_status: CalibrationStatus
     calibration_identifier: str | None = None
+    processing_configuration_version: str | None = None
     original_image_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     quality_measurements: QualityMeasurements
     centre_information: CentreInformation
     ring_tracking: RingTrackingInformation
     features: FeatureMeasurements
+    image_space_rings: ImageSpaceRingExtraction | None = None
     artifact_references: list[ArtifactReference] = Field(default_factory=list)
     screening_disclaimer: str = SCREENING_DISCLAIMER
 
-    _timestamp_timezone = field_validator("timestamp")(_require_timezone)
-    _capture_timestamp_timezone = field_validator("capture_timestamp")(
+    _timestamp_timezone = field_validator("timestamp", mode="before")(_require_timezone)
+    _capture_timestamp_timezone = field_validator("capture_timestamp", mode="before")(
         _require_timezone
     )
 
@@ -428,7 +718,7 @@ class DatasetManifestRow(ContractModel):
     original_image_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     analysis_id: UUID | None = None
 
-    _capture_timestamp_timezone = field_validator("capture_timestamp")(
+    _capture_timestamp_timezone = field_validator("capture_timestamp", mode="before")(
         _require_timezone
     )
 
@@ -439,7 +729,9 @@ class DatasetManifest(ContractModel):
     created_at: datetime = Field(json_schema_extra=_AWARE_DATETIME_JSON_SCHEMA)
     rows: list[DatasetManifestRow] = Field(default_factory=list)
 
-    _created_at_timezone = field_validator("created_at")(_require_timezone)
+    _created_at_timezone = field_validator("created_at", mode="before")(
+        _require_timezone
+    )
 
 
 class DeviceListing(ContractModel):

@@ -1,3 +1,4 @@
+# Python and tooling
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -5,18 +6,67 @@ __pycache__/
 .coverage
 htmlcov/
 .venv/
+.venv-train/
 venv/
 build/
 dist/
 *.egg-info/
 
-# Runtime output and local temporary data.
+# Results: evaluation runs, galleries, overlays, logs and training output.
 artifacts/
+results/
+outputs/
+reports/
+runs/
+logs/
 uploads/
 tmp/
+*.log
+*.pt
+*.pth
+*.ckpt
 
-# Capture images must be kept outside Git, including synthetic local fixtures.
-*.jpg
-*.jpeg
-*.png
-*.webp
+# Datasets: everything under data/ except the empty templates.
+/data/*
+!/data/templates/
+datasets/
+
+# Captured images stay outside Git, whatever the extension's case.
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[pP][nN][gG]
+*.[wW][eE][bB][pP]
+*.[bB][mM][pP]
+*.[tT][iI][fF]
+*.[tT][iI][fF][fF]
+*.[hH][eE][iI][cC]
+*.[hH][eE][iI][fF]
+*.[dD][nN][gG]
+
+# Image archives and their Windows download markers.
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+*:Zone.Identifier
+
+# Named synthetic fixtures are used for offline acceptance checks.
+!/tests/fixtures/images/*/*_synthetic_test.jpg
+!/tests/fixtures/images/*/*_synthetic_test.png
+
+# Personal information: tables linking pseudonymous IDs to real file names
+# or people, secrets and machine-local settings.
+*pseudonym_map*
+*patient_list*
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+*.pem
+*.key
+.claude/settings.local.json
+.agents/
+.vscode/
+.idea/
